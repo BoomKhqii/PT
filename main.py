@@ -34,6 +34,14 @@ from memory.retrieval import into_embedding
 from apps.desktop.pt_speech import speak
 from piper import PiperVoice
 
+from tools.voice import VOICE_OUTPUT_TOOL  # Import the voice output tool definition
+from langchain_core.messages import ToolMessage
+from tools.voice import set_voice_output
+
+TOOL_HANDLERS = {
+    "set_voice_output": set_voice_output,
+}
+
 voice_path = Path(__file__).resolve().parent / "en_GB-jenny_dioco-medium.onnx"
 
 MODEL = "qwen3.5:4b"
@@ -60,6 +68,10 @@ history = []
 should_save = False  # Flag to indicate if the conversation should be saved to memory
 
 USE_ALL_MEMORIES = False  # Temporary test
+
+class PTState(MessagesState):
+    ui_commands: list[dict]
+    tool_rounds: int
 
 def main():
     # Keep terminal prompts and the interactive loop behind the entry-point guard.
@@ -132,7 +144,9 @@ def main():
                     {
                         "messages": [
                             {"role": "user", "content": user_input}
-                        ]
+                        ],
+                        "ui_commands": [],
+                        "tool_rounds": 0,
                     },
                     config,
                 )
@@ -158,7 +172,14 @@ def main():
 SILENCE = "<SILENT>"
 
 
-def ask_pt(message, history, agent, listening=False, desktop_context="unknown"):
+def ask_pt(
+    message,
+    history,
+    agent,
+    listening=False,
+    desktop_context="unknown",
+    tool_messages=None,
+):
     conn = sqlite3.connect('pt.db')
 
     # Step 1: PT decides which agent to use
@@ -234,13 +255,14 @@ def ask_pt(message, history, agent, listening=False, desktop_context="unknown"):
         json={
             "model": MODEL,
             "messages": [
-                { "role": "system", "content": system_prompt },
+                {"role": "system", "content": system_prompt},
                 *history,
-                { "role": "user", "content": user_content }
-
+                {"role": "user", "content": user_content},
+                *(tool_messages or []),
             ],
             "think": False, # skips the thinking step and returns the answer directly
-            "stream": False
+            "stream": False,
+            "tools": [VOICE_OUTPUT_TOOL]  # Include the voice output tool in the request"
         },
         timeout=120
     )
@@ -248,32 +270,161 @@ def ask_pt(message, history, agent, listening=False, desktop_context="unknown"):
     response.raise_for_status()
     data = response.json()
     reply = data["message"]
-    answer = reply["content"].strip()
-    return "" if answer == SILENCE else answer
 
-def conversation_node(state: MessagesState, config: RunnableConfig):
+    calls = []
+
+    calls = []
+
+    for call in reply.get("tool_calls", []):
+        function = call["function"]
+
+        calls.append({
+            "id": str(uuid4()),
+            "name": function["name"],
+            "args": function["arguments"],
+        })
+
+    answer = reply.get("content", "").strip()
+
+    return AIMessage(
+        content="" if answer == SILENCE else answer,
+        tool_calls=calls,
+    )
+
+def conversation_node(state: PTState, config: RunnableConfig):
     messages = state["messages"]
 
+    # Find the latest user message, even after tools have run.
+    user_index = max(
+        index
+        for index, message in enumerate(messages)
+        if message.type == "human"
+    )
+
+    user_message = messages[user_index]
+
+    # Previous conversation turns.
     history = [
-        {
-            "role": "user" if message.type == "human" else "assistant",
-            "content": message.content,
-        }
-        for message in messages[:-1]
-        if message.type in ("human", "ai")
+        ollama_message(message)
+        for message in messages[:user_index]
     ]
 
-    # Read the per-invocation choice instead of main()'s local selectingAgent.
-    agent = config["configurable"]["agent"]
-    answer = ask_pt(messages[-1].content, history, agent)
+    # Tool requests and results belonging to the current turn.
+    tool_messages = [
+        ollama_message(message)
+        for message in messages[user_index + 1:]
+    ]
 
-    return {"messages": [AIMessage(content=answer)]}
+    settings = config["configurable"]
 
+    answer = ask_pt(
+        message=user_message.content,
+        history=history,
+        agent=settings["agent"],
+        listening=settings.get("listening", False),
+        desktop_context=settings.get("desktop_context", "unknown"),
+        tool_messages=tool_messages,
+    )
 
-builder = StateGraph(MessagesState)
+    # ask_pt now returns an AIMessage containing text and any tool calls.
+    return {"messages": [answer]}
+
+def route_after_conversation(state):
+    last_message = state["messages"][-1]
+
+    if last_message.tool_calls:
+        if state.get("tool_rounds", 0) >= 3:
+            raise ValueError("Too many tool calls in one request.")
+
+        return "tools"
+
+    return END
+
+def execute_tools(state: PTState):
+    commands = list(state.get("ui_commands", []))
+    results = []
+
+    last_message = state["messages"][-1]
+
+    for call in last_message.tool_calls:
+        try:
+            handler = TOOL_HANDLERS.get(call["name"]) # Look up the handler function for the tool call
+
+            if handler is None:
+                raise ValueError(f"Unknown tool: {call['name']}")
+
+            command = handler(**call["args"]) # Calls the tools and returns a command dictionary for the orb to execute
+            commands.append(command)
+
+            result = {
+                "status": "queued",
+                "command": command,
+            }
+
+        except (TypeError, ValueError) as error:
+            result = {
+                "status": "error",
+                "message": str(error),
+            }
+
+        results.append(
+            ToolMessage(
+                content=json.dumps(result),
+                name=call["name"],
+                tool_call_id=call["id"],
+            )
+        )
+
+    return {
+        "messages": results,
+        "ui_commands": commands,
+        "tool_rounds": state.get("tool_rounds", 0) + 1,
+    }
+
+def ollama_message(message): # convert a LangGraph message to Ollama's JSON format for the chat endpoint
+    roles = {
+        "human": "user",
+        "ai": "assistant",
+        "tool": "tool",
+        "system": "system",
+    }
+
+    result = {
+        "role": roles[message.type], # converting the message type to Ollama's expected role
+        "content": message.content,
+    }
+
+    # Preserve the assistant's requests to execute tools.
+    if message.type == "ai" and message.tool_calls: # only include tool calls if the message is from the AI and has tool calls
+        result["tool_calls"] = [
+            {
+                "function": {
+                    "name": call["name"],
+                    "arguments": call["args"],
+                }
+            }
+            for call in message.tool_calls
+        ]
+
+    # Identify which tool produced this result.
+    if message.type == "tool":
+        result["tool_name"] = message.name
+
+    return result # it outputs the tool name and argument in the expected format for Ollama's chat endpoint
+
+# Build the conversation graph with nodes and edges. The graph starts with the "conversation" node, which handles user input and generates a response. If any tools are called during the conversation, it routes to the "tools" node for execution before returning to the conversation. The graph is compiled with a checkpointer to save and restore state across invocations.
+builder = StateGraph(PTState)
+
 builder.add_node("conversation", conversation_node)
+builder.add_node("tools", execute_tools)
+
 builder.add_edge(START, "conversation")
-builder.add_edge("conversation", END)
+builder.add_conditional_edges(
+    "conversation",
+    route_after_conversation,
+    {"tools": "tools", END: END},
+)
+builder.add_edge("tools", "conversation")
 
 checkpoint_path = Path(__file__).resolve().with_name("checkpoints.db")
 

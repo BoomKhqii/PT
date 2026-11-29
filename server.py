@@ -1,10 +1,13 @@
+# Literal limits a field to a fixed set of accepted string values.
 from typing import Literal
 from time import perf_counter
 
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-from main import ask_pt
+# Reuse PT's existing inference/memory logic from main.py.
+from main import builder
+# These speech imports belong to the unreachable block below the first return.
 from main import speak
 
 from piper import PiperVoice
@@ -13,31 +16,46 @@ from pathlib import Path
 # FastAPI discovers this application when running "fastapi dev server.py".
 app = FastAPI()
 
+# Compile once when server.py is imported.
+graph = builder.compile()
 
 class ChatRequest(BaseModel):
     # Validate incoming JSON and restrict agent names before calling PT.
+    # FastAPI uses this model to parse the POST body. Missing required fields or
+    # invalid types/agent names produce a validation response before chat() runs.
+    # message is required; the other fields take these defaults when omitted.
     message: str
+    # Whether the orb's microphone was active just before sending this request.
     listening: bool = False
+    # A coarse Windows hint supplied by the orb's listening_context() function.
     desktop_context: Literal["unknown", "youtube", "direct3d_fullscreen"] = "unknown"
+    # The specialist selected in the orb's agent menu.
     agent: Literal["general", "personal", "academic", "trading"] = "general"
 
 
 @app.post("/chat")
+# Register chat() as the handler for HTTP POST requests to /chat.
+# The JSON fields become attributes of the validated ChatRequest object.
 def chat(request: ChatRequest):
-    # A synchronous endpoint lets FastAPI run PT's blocking work in a thread pool.
-    answer = ask_pt(
-        message=request.message,
-        # API calls currently start with empty history and bypass the CLI graph.
-        history=[],
-        agent=request.agent,
-        listening=request.listening,
-        desktop_context=request.desktop_context,
+
+    result = graph.invoke(
+        {
+            "messages": [
+                {"role": "user", "content": request.message}
+            ],
+            "ui_commands": [],
+            "tool_rounds": 0,
+        },
+        {
+            "configurable": {
+                "agent": request.agent,
+                "listening": request.listening,
+                "desktop_context": request.desktop_context,
+            }
+        },
     )
-    return {"reply": answer}
-    if answer:
-        voice = PiperVoice.load(str(Path(__file__).resolve().parent / "en_GB-jenny_dioco-medium.onnx"))
-        started = perf_counter()
-        speak(answer, voice)
-        playback = [started, perf_counter()]
-    # The orb reads this JSON field and displays it in the response panel.
-    return {"reply": answer, "playback": playback}
+
+    return {
+        "reply": result["messages"][-1].content,
+        "commands": result.get("ui_commands", []),
+    }
