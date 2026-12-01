@@ -13,15 +13,10 @@ Reading order:
 Tk owns the main thread. Mouse events, drawing, and timer callbacks run there.
 The HTTP request uses a worker thread, which returns its result through a queue.
 """
-
 import math
-import re
-from collections import deque  # Bounded playback history used for echo detection.
-from difflib import SequenceMatcher  # Compares recognized words with PT's speech.
-import subprocess  # Starts and stops the external Whisper microphone process.
 import ctypes  # Calls Windows APIs using Python's standard library.
 from ctypes import wintypes
-from pathlib import Path
+
 from statistics import median
 import tkinter as tk
 import tkinter.font as tkfont
@@ -31,13 +26,19 @@ import queue  # Safely carries replies from the HTTP thread to the UI thread.
 import threading  # Keeps waiting for a reply from freezing the interface.
 import requests  # Sends a message and selected agent to PT's local backend.
 
+from logic import StatusIcon, make_draggable, SOUND_LABEL, listening_context, has_speech, is_playback_echo, background_brightness
+
+import re
+from collections import deque  # Bounded playback history used for echo detection.
+from difflib import SequenceMatcher  # Compares recognized words with PT's speech.
+import subprocess  # Starts and stops the external Whisper microphone process.
+from pathlib import Path
 from piper import PiperVoice  # Loads the local text-to-speech voice model.
 # Package execution and direct script execution need different import paths.
 if __package__:
     from .pt_speech import speak
 else:
     from pt_speech import speak
-
 
 # Windows treats this color as fully transparent; window alpha controls the rest.
 TRANSPARENT = "#ff00ff"
@@ -56,232 +57,8 @@ THEMES = {
               "hover": "#d2d9e0"},
 }
 
-
-# Whisper may output bracketed sound descriptions. Compile this pattern once so
-# speech filtering and echo matching can remove those labels from every segment.
-SOUND_LABEL = re.compile(
-    r"(?:\[|\()\s*(?:clapping|applause|silence|no (?:sound|speech|noise)|"
-    r"blank[_ ]audio|music(?: playing)?|background noise|laughter|inaudible)"
-    r"\s*(?:\]|\))", re.IGNORECASE
-)
-
-
-def has_speech(text):
-    # Strip known sound labels, then require at least one Unicode letter or digit.
-    # [^\W_] excludes punctuation, whitespace, and underscores.
-    return bool(re.search(r"[^\W_]", SOUND_LABEL.sub("", text)))
-
-
-def is_playback_echo(text, heard_at, recent_playback):
-    # Detect microphone transcripts that repeat something PT recently said.
-    def words(value):
-        # Normalize case and punctuation, remove sound labels, and normalize
-        # Whisper's "jah" spelling to "ja" before comparing word sequences.
-        return re.findall(r"\w+", SOUND_LABEL.sub("", value).casefold().replace("jah", "ja"))
-
-    heard = words(text)
-    if not heard:
-        return False
-    # Each saved playback contains its answer and start/end perf_counter readings.
-    for reply, start, end in recent_playback:
-        # Whisper emits a segment after the sound and a pause.
-        if not start <= heard_at <= end + 5:
-            continue
-        spoken = words(reply)
-        # Compare against every equally sized section of the spoken answer:
-        # the microphone can pick up just part of PT's sentence.
-        for i in range(len(spoken)):
-            fragment = spoken[i:i + len(heard)]
-            if heard == fragment:
-                return True
-            # Longer fragments also allow approximate matches for transcription
-            # errors. Short fragments require exact matches to reduce false hits.
-            if len(heard) >= 5 and SequenceMatcher(None, heard, fragment).ratio() >= 0.88:
-                return True
-    return False
-
-
-def listening_context():
-    """Return a coarse desktop hint when Whisper delivers a segment."""
-    user32 = ctypes.windll.user32
-    # Declare the native return type so a window handle fits on 64-bit Windows.
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    title = ctypes.create_unicode_buffer(1024)
-    # GetWindowTextW writes Unicode text into the buffer passed as its second
-    # argument. The third argument specifies the buffer capacity.
-    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-    user32.GetWindowTextW(user32.GetForegroundWindow(), title, len(title))
-    # Read the active window's title and compare without case sensitivity.
-    if "youtube" in title.value.casefold():
-        return "youtube"
-    state = ctypes.c_int()
-    # Pass a pointer so Windows can write the notification-state code into state.
-    # Zero is the API's successful return code; the state is read separately.
-    if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0:
-        # QUNS_RUNNING_D3D_FULL_SCREEN.
-        if state.value == 3:
-            return "direct3d_fullscreen"
-    # Covers other desktops and failure to obtain the notification state.
-    return "unknown"
-
-
-def background_brightness(windows):
-    """Sample nearby desktop pixels outside PT's visible windows on Windows."""
-    user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    # Declare native argument and return types, including full-size handles on
-    # 64-bit Windows. GetDC acquires a screen drawing context; GetPixel reads it.
-    user32.GetDC.argtypes = [wintypes.HWND]
-    user32.GetDC.restype = wintypes.HDC
-    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-    user32.ReleaseDC.restype = ctypes.c_int
-    gdi32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-    gdi32.GetPixel.restype = wintypes.DWORD
-    # Measure only mapped (currently visible) windows in desktop coordinates.
-    bounds = [(w.winfo_rootx(), w.winfo_rooty(),
-               w.winfo_rootx() + w.winfo_width(),
-               w.winfo_rooty() + w.winfo_height())
-              for w in windows if w.winfo_ismapped()]
-    # Virtual desktop bounds include monitors with negative screen coordinates.
-    left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
-    right = left + user32.GetSystemMetrics(78)
-    bottom = top + user32.GetSystemMetrics(79)
-    dc = user32.GetDC(None)
-    if not dc:
-        return None
-    samples = []
-    try:
-        for x1, y1, x2, y2 in bounds:
-            points = []
-            # Sample three positions along each edge, 12 pixels outside the UI.
-            # This approximates the background without reading our own colors.
-            for fraction in (0.2, 0.5, 0.8):
-                x = round(x1 + (x2 - x1) * fraction)
-                y = round(y1 + (y2 - y1) * fraction)
-                points.extend(((x, y1 - 12), (x, y2 + 12),
-                               (x1 - 12, y), (x2 + 12, y)))
-            for x, y in points:
-                # Skip positions beyond the desktop or inside either PT window.
-                if not (left <= x < right and top <= y < bottom):
-                    continue
-                if any(a <= x < c and b <= y < d for a, b, c, d in bounds):
-                    continue
-                color = gdi32.GetPixel(dc, x, y)
-                # Windows reports an unreadable pixel with this sentinel value.
-                if color == 0xFFFFFFFF:
-                    continue
-                r, g, b = color & 255, (color >> 8) & 255, (color >> 16) & 255
-                # COLORREF packs red into the lowest byte. Weight green most
-                # heavily to estimate perceived brightness between zero and one.
-                samples.append((0.2126 * r + 0.7152 * g + 0.0722 * b) / 255)
-    finally:
-        # Always release the context, even if sampling raises an exception.
-        user32.ReleaseDC(None, dc)
-    # The median reduces the effect of individual bright details or text.
-    return median(samples) if samples else None
-
-def make_draggable(widget, window, on_click=None):
-    """Move a window with this widget; optionally treat a short gesture as a click."""
-    # Use screen coordinates so movement stays consistent as the window moves.
-    start = None
-    dragging = False
-
-    def press(event):
-        """Remember where the mouse and window were when the gesture began."""
-        nonlocal start, dragging
-        start = (event.x_root, event.y_root, window.winfo_x(), window.winfo_y())
-        dragging = False
-
-    def move(event):
-        """Apply the mouse displacement to the original window position."""
-        nonlocal dragging
-        if start is None:
-            return
-        mouse_x, mouse_y, window_x, window_y = start
-        dx, dy = event.x_root - mouse_x, event.y_root - mouse_y
-        # Small movements still count as clicks and can toggle the chat panel.
-        if dragging or math.hypot(dx, dy) >= 5:
-            dragging = True
-            window.geometry(f"+{window_x + dx}+{window_y + dy}")
-
-    def release(_event):
-        """Trigger the click action only when the gesture did not become a drag."""
-        nonlocal start
-        if start is not None and not dragging and on_click is not None:
-            on_click()
-        start = None
-
-    widget.bind("<ButtonPress-1>", press)
-    widget.bind("<B1-Motion>", move)
-    widget.bind("<ButtonRelease-1>", release)
-
-class StatusIcon:
-    """Manual animation controls. Call these methods on the Tk UI thread."""
-
-    def __init__(self, canvas):
-        """Load the ring-to-character sprite strip and display its first frame."""
-        self.canvas = canvas
-        self.palettes = {}
-        for backdrop, tone in (("dark", "pearl"), ("light", "ink")):
-            path = Path(__file__).with_name("assets") / f"ring-rika-{tone}.png"
-            sheet = tk.PhotoImage(master=canvas, file=str(path))
-            frames = []
-            for x in range(0, sheet.width(), 80):
-                frame = tk.PhotoImage(master=canvas, width=80, height=80)
-                frame.tk.call(str(frame), "copy", str(sheet), "-from", x, 0, x + 80, 80)
-                frames.append(frame)
-            self.palettes[backdrop] = frames
-        self.frames = self.palettes["dark"]
-        self.index = 0
-        self.item = canvas.create_image(40, 40, image=self.frames[0])
-        self.timer = None
-        self.active = False
-
-    def set_background(self, backdrop):
-        """Switch ink while preserving the current sprite animation frame."""
-        self.frames = self.palettes[backdrop]
-        self.canvas.itemconfigure(self.item, image=self.frames[self.index])
-
-    def transform_to_rika(self):
-        """Start the transition once; repeated calls while active do nothing."""
-        if not self.active:
-            self.active = True
-            self._play(1)
-
-    def _play(self, index):
-        """Display the next sprite frame, then start the idle breathing motion."""
-        # Schedule frames on Tk's event loop so input and dragging stay responsive.
-        self.index = index
-        self.canvas.itemconfigure(self.item, image=self.frames[index])
-        if index + 1 < len(self.frames):
-            self.timer = self.canvas.after(160, self._play, index + 1)
-        else:
-            self._breathe(perf_counter())
-
-    def _breathe(self, started):
-        """Use elapsed time for a repeating five-second vertical motion."""
-        # After the transition, gently move the final frame up and down.
-        phase = (perf_counter() - started) * math.tau / 5
-        self.canvas.coords(self.item, 40, 40 + math.sin(phase))
-        self.timer = self.canvas.after(100, self._breathe, started)
-
-    def return_to_ring(self):
-        """Stop animation and restore the original ring image and position."""
-        # Cancel the pending animation before restoring the idle frame.
-        self.active = False
-        if self.timer is not None:
-            self.canvas.after_cancel(self.timer)
-            self.timer = None
-        self.canvas.coords(self.item, 40, 40)
-        self.index = 0
-        self.canvas.itemconfigure(self.item, image=self.frames[0])
-
-def main():
-    """Build the interface and start Tk's event loop."""
-
-    speaking = False
-    voice_output_enabled = True
-
+def orb():
+    global canvas
     # The borderless orb and chat are separate windows positioned together.
     orb = tk.Tk()
     orb.title("PT Orb")
@@ -329,23 +106,24 @@ def main():
     composer.pack(side="left", fill="both", expand=True)
     draft = tk.Entry(composer, bg=FIELD, fg=TEXT, insertbackground=TEXT,
                      relief="flat", font=("Segoe UI", 12), width=1)
+
     draft.insert(0, "Type a message…")
     draft.configure(fg=MUTED)
-    placeholder_visible = True
+    state = {"placeholder_visible": True}
     current_theme = THEMES["dark"].copy()
     # Track the placeholder explicitly so theme color changes cannot erase a draft.
 
     def clear_placeholder(_event):
         """Remove the hint on the first click or keypress."""
-        nonlocal placeholder_visible
-        if placeholder_visible:
-            placeholder_visible = False
+        if state["placeholder_visible"]:
+            state["placeholder_visible"] = False
             draft.delete(0, "end")
             draft.configure(fg=current_theme["text"])
 
     draft.bind("<KeyPress>", clear_placeholder)
     draft.bind("<ButtonPress-1>", clear_placeholder)
     draft.pack(side="left", fill="x", expand=True, ipady=8)
+
     def rounded_surface(width, height, spacing):
         """Draw the curved ends around a native control; Tk buttons are rectangular."""
         shell = tk.Canvas(composer, width=width, height=height, bg=PANEL,
@@ -494,10 +272,13 @@ def main():
     choices.bind("<Escape>", lambda _e: (dismiss_picker(), agent_button.focus_set()))
     choices.bind("<FocusOut>", lambda _e: dismiss_picker())
 
+    
+    global animation, progress, opened, response,response_font
     progress = 0.0
     # progress is the visible width fraction; opened is the animation's target.
     opened = False
     animation = None
+
     response_font = tkfont.Font(family="Segoe UI", size=11)
     response = tk.Text(surface, wrap="word", font=response_font, bg=PANEL,
                        fg=TEXT, relief="flat", borderwidth=0, highlightthickness=0,
@@ -505,11 +286,21 @@ def main():
     response_box = surface.create_window(10, 0, anchor="nw", window=response,
                                          state="hidden")
     # Replies are read-only and appear above the composer only when needed.
+    global response_text
     response_text = ""
+
+    return orb, picker, selected_agent, state, mic_shell, mic_button, agent_shell, agent_button, send_shell, send_button, current_theme, draw_choices, content, header, composer, size, width, height, chat, surface, response_box, capsule, controls, draft, close_button
+
+def main():
+    """Build the interface and start Tk's event loop."""
+    orb_window, picker, selected_agent, state, mic_shell, mic_button, agent_shell, agent_button, send_shell, send_button, current_theme, draw_choices, content, header, composer, size, width, height, chat, surface, response_box, capsule, controls, draft, close_button = orb()
+
+    speaking = False
+    voice_output_enabled = True
 
     def set_response(text):
         """Set preview content and resize the panel. Call on the Tk UI thread."""
-        nonlocal response_text
+        global response_text
         response_text = str(text)
         # Temporarily unlock the display to replace its text, then make it read-only.
         response.configure(state="normal")
@@ -519,22 +310,27 @@ def main():
         position_chat()
 
     # Expose the display callback for callers running on the Tk UI thread.
-    orb.set_response = set_response
+    orb_window.set_response = set_response
 
     def position_chat(_event=None):
         """Follow the orb, measure the reply, and clip the panel to its slide width."""
         if not progress:
             return
-        x, y = orb.winfo_x(), orb.winfo_y()
-        screen_width = orb.winfo_screenwidth()
+
+        x, y = orb_window.winfo_x(), orb_window.winfo_y()
+        screen_width = orb_window.winfo_screenwidth()
+
         # Open toward the screen center and limit width to the available space.
         right = x + size / 2 < screen_width / 2
+
         # An orb on the left opens right, and an orb on the right opens left.
         available = screen_width - (x + size - 2) if right else x + 2
         panel_width = max(1, min(width, available))
+
         # Estimate wrapped lines using the actual font's measured word widths.
         line_width = max(1, panel_width - 48)
         lines = 0
+
         for paragraph in response_text.split("\n"):
             used = 0
             lines += 1
@@ -545,18 +341,22 @@ def main():
                     used = 0
                 lines += max(0, (pixels - 1) // line_width)
                 used += pixels % line_width
+
         response_height = min(300, max(64, lines * response_font.metrics("linespace") + 24))
-        # Cap the reply height; the Text widget can still scroll longer replies.
-        response_height = min(response_height, max(40, orb.winfo_screenheight() - height - 12))
+       
+       # Cap the reply height; the Text widget can still scroll longer replies.
+        response_height = min(response_height, max(40, orb_window.winfo_screenheight() - height - 12))
         has_response = bool(response_text.strip())
-        # Reserve space above the input only while there is a reply or status.
+       
+       # Reserve space above the input only while there is a reply or status.
         offset = response_height + 8 if has_response else 0
         total_height = height + offset
-        panel_y = max(0, min(y - offset, orb.winfo_screenheight() - total_height))
+        panel_y = max(0, min(y - offset, orb_window.winfo_screenheight() - total_height))
         visible = max(1, round(panel_width * progress))
         panel_x = x + size - 2 if right else x - visible + 2
         chat.geometry(f"{visible}x{total_height}+{panel_x}+{panel_y}")
-        # Clip the full surface to the animated window width for the sliding effect.
+       
+       # Clip the full surface to the animated window width for the sliding effect.
         surface.place(x=0 if right else visible - panel_width, y=0,
                       width=panel_width, height=total_height)
         surface.itemconfigure(response_box, width=max(1, panel_width - 20),
@@ -569,19 +369,20 @@ def main():
 
     def animate():
         """Advance the sliding window toward its current open/closed target."""
+        global progress, animation
+
         # Each scheduled tick moves toward the latest open or closed target.
-        nonlocal progress, animation
         progress = min(1.0, progress + 0.065) if opened else max(0.0, progress - 0.065)
         if progress:
             position_chat()
             if chat.state() == "withdrawn":
                 chat.deiconify()
-                orb.lift()
+                orb_window.lift()
         else:
             chat.withdraw()
 
         if 0 < progress < 1:
-            animation = orb.after(15, animate)
+            animation = orb_window.after(15, animate)
         else:
             animation = None
             if opened:
@@ -589,7 +390,8 @@ def main():
 
     def toggle_chat():
         """Reverse the target while allowing an in-progress animation to continue."""
-        nonlocal opened
+        global opened
+
         opened = not opened
         # An existing animation will pick up the new target on its next tick.
         if animation is None:
@@ -600,8 +402,8 @@ def main():
         if opened:
             toggle_chat()
 
-    menu = tk.Menu(orb, tearoff=False)
-    menu.add_command(label="Quit PT Orb", command=orb.destroy)
+    menu = tk.Menu(orb_window, tearoff=False)
+    menu.add_command(label="Quit PT Orb", command=orb_window.destroy)
 
     def show_menu(event):
         """Open the right-click quit menu and release its mouse grab afterward."""
@@ -610,11 +412,11 @@ def main():
         finally:
             menu.grab_release()
 
-    make_draggable(canvas, orb, toggle_chat)
+    make_draggable(canvas, orb_window, toggle_chat)
     canvas.bind("<Button-3>", show_menu)
     close_button.configure(command=close_chat)
     # Follow the orb whenever its window moves or changes size.
-    orb.bind("<Configure>", position_chat)
+    orb_window.bind("<Configure>", position_chat)
     chat.bind("<Escape>", lambda _event: close_chat())
 
     # Workers put results here; only the Tk thread reads them and updates widgets.
@@ -786,7 +588,7 @@ def main():
             return
 
         # Read Tk widgets here, before handing plain text to the worker.
-        message = "" if placeholder_visible else draft.get().strip()
+        message = "" if state["placeholder_visible"] else draft.get().strip()
         if not message:
             # The send arrow can submit a visible speech draft before its timer.
             if speech_parts:
@@ -861,7 +663,7 @@ def main():
                     daemon=True,
                 )
 
-                orb.after_idle(lambda: orb.after(0, worker.start))
+                orb_window.after_idle(lambda: orb_window.after(0, worker.start))
             else:
                 start_microphone()
 
@@ -909,7 +711,7 @@ def main():
                 dispatch(" ".join(speech_parts), speech_context)
 
         # Keep polling after both empty checks and completed requests.
-        orb.after(50, check_replies)
+        orb_window.after(50, check_replies)
 
     # Both input methods share validation, loading state, and request handling.
     send_button.configure(command=send_message)
@@ -920,26 +722,34 @@ def main():
         """Apply the same palette to input, replies, buttons, and both menus."""
         current_theme.update(colors)
         panel, text = colors["panel"], colors["text"]
+
         for widget in (content, header, composer):
             widget.configure(bg=panel)
+
         surface.itemconfigure(capsule, fill=panel)
-        draft.configure(bg=panel, fg=colors["muted"] if placeholder_visible else text,
+        draft.configure(bg=panel, fg=colors["muted"] if state["placeholder_visible"] else text,
                         insertbackground=text, selectbackground=colors["hover"],
                         selectforeground=text)
+
         response.configure(bg=panel, fg=text, selectbackground=colors["hover"],
                            selectforeground=text)
+
         close_button.configure(bg=panel, fg=text, activebackground=colors["hover"],
                                activeforeground=text, disabledforeground=colors["muted"])
+
         # Both controls use the same surface and foreground in each palette.
         face = colors["hover"]
+
         for shell, widget in ((agent_shell, agent_button), (send_shell, send_button),
                               (mic_shell, mic_button)):
             shell.configure(bg=panel)
             shell.itemconfigure("face", fill=face)
             widget.configure(bg=face, fg=text, activebackground=face,
                              activeforeground=text, disabledforeground=colors["muted"])
+
         menu.configure(bg=panel, fg=text, activebackground=colors["hover"],
                        activeforeground=text)
+
         if picker.winfo_ismapped():
             draw_choices()
 
@@ -962,12 +772,12 @@ def main():
             colors[key] = "#" + "".join(f"{channel:02x}" for channel in channels)
         apply_theme(colors)
         if step < 10:
-            orb.after(20, transition_theme, target, step + 1, start)
+            orb_window.after(20, transition_theme, target, step + 1, start)
 
     def check_background():
         """Sample nearby colors and switch palettes after two consistent readings."""
         nonlocal theme_name, pending_theme
-        brightness = background_brightness((orb, chat))
+        brightness = background_brightness((orb_window, chat))
         target = theme_name
         if brightness is not None:
             # The gap between thresholds keeps ambiguous gray backgrounds stable.
@@ -978,18 +788,18 @@ def main():
         # Require two consistent samples and a neutral band to avoid flickering.
         if target != theme_name and target == pending_theme:
             theme_name = target
-            orb.status_icon.set_background(target)
+            orb_window.status_icon.set_background(target)
             transition_theme(target)
         pending_theme = target
-        orb.after(900, check_background)
+        orb_window.after(900, check_background)
 
     apply_theme(current_theme)
     # Start theme detection after Tk has had time to position its windows.
-    orb.after(300, check_background)
+    orb_window.after(300, check_background)
     # Tk now handles input, animation timers, and queued replies until Quit.
-    orb.after_idle(start_microphone)
+    orb_window.after_idle(start_microphone)
     try:
-        orb.mainloop()
+        orb_window.mainloop()
     finally:
         # Closing the interface also stops its Whisper subprocess.
         stop_microphone()
