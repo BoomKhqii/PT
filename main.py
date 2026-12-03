@@ -4,6 +4,7 @@ from Agents.trading import SYSTEM_PROMPT as TRADING_PROMPT
 from Agents.academic import SYSTEM_PROMPT as ACADEMIC_PROMPT
 from Agents.personal import SYSTEM_PROMPT as PERSONAL_PROMPT
 from Agents.general import SYSTEM_PROMPT as GENERAL_PROMPT
+from Agents.idle import SYSTEM_PROMPT as IDLE_PROMPT
 
 from concurrent.futures import ThreadPoolExecutor # For running the trigger in a separate thread
 
@@ -59,9 +60,11 @@ AGENTS = {
     ),
     "general": (
         GENERAL_PROMPT
+    ),
+    "idle": (
+        IDLE_PROMPT
     )
 }
-
 
 system_prompt = AGENTS["general"]  # Default to general agent
 history = []
@@ -170,6 +173,7 @@ def main():
                 print(f"PT Error: {error}")
 
 SILENCE = "<SILENT>"
+
 
 
 def ask_pt(

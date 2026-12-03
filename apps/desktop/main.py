@@ -350,12 +350,14 @@ def main():
         sending = True
         speech_parts.clear()
         speech_deadline = None
+
         # Capture the microphone state before stopping it; send that earlier
         # state to the backend as the request's listening flag.
         was_listening = listener is not None and listener.poll() is None
         stop_microphone()
         send_button.configure(state="disabled")
         agent_button.configure(state="disabled")
+
         # Freeze selection until completion so the visible agent matches this reply.
         agent = selected_agent.get()
         set_response("Thinking…")

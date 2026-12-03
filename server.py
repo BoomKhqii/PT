@@ -30,7 +30,7 @@ class ChatRequest(BaseModel):
     # A coarse Windows hint supplied by the orb's listening_context() function.
     desktop_context: Literal["unknown", "youtube", "direct3d_fullscreen"] = "unknown"
     # The specialist selected in the orb's agent menu.
-    agent: Literal["general", "personal", "academic", "trading"] = "general"
+    agent: Literal["general", "personal", "academic", "trading", "idle"] = "general"
 
 
 @app.post("/chat")

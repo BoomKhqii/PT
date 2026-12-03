@@ -173,7 +173,7 @@ def orb():
         pady=6,
     )
     agent_shell.create_window(55, 16, window=agent_button, width=88, height=22)
-    agents = ("general", "personal", "academic", "trading")
+    agents = ("general", "personal", "academic", "trading", "idle")
     row_height, rows_top, picker_width = 35, 36, 182
     picker_height = rows_top + row_height * len(agents) + 8
     picker = tk.Toplevel(state.chat)
