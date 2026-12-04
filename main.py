@@ -174,8 +174,6 @@ def main():
 
 SILENCE = "<SILENT>"
 
-
-
 def ask_pt(
     message,
     history,

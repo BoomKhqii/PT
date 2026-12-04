@@ -144,7 +144,7 @@ def route_request(message):
 
     agent = result.get("agent", "general")
 
-    if agent not in ["trading", "academic", "personal", "general"]:
+    if agent not in ["trading", "academic", "personal", "general", "idle"]:
         return "general", []
 
     raw_terms = result.get("memory_terms", []) # List of terms to search for in memory

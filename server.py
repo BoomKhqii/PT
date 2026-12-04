@@ -25,12 +25,17 @@ class ChatRequest(BaseModel):
     # invalid types/agent names produce a validation response before chat() runs.
     # message is required; the other fields take these defaults when omitted.
     message: str
+    
     # Whether the orb's microphone was active just before sending this request.
     listening: bool = False
+    
     # A coarse Windows hint supplied by the orb's listening_context() function.
     desktop_context: Literal["unknown", "youtube", "direct3d_fullscreen"] = "unknown"
+    
     # The specialist selected in the orb's agent menu.
     agent: Literal["general", "personal", "academic", "trading", "idle"] = "general"
+
+    wasIdle: bool = False # if Agent is general but wasIdle is true ->  Process raw text and reply to user query concurrently
 
 
 @app.post("/chat")
@@ -38,24 +43,30 @@ class ChatRequest(BaseModel):
 # The JSON fields become attributes of the validated ChatRequest object.
 def chat(request: ChatRequest):
 
-    result = graph.invoke(
-        {
-            "messages": [
-                {"role": "user", "content": request.message}
-            ],
-            "ui_commands": [],
-            "tool_rounds": 0,
-        },
-        {
-            "configurable": {
-                "agent": request.agent,
-                "listening": request.listening,
-                "desktop_context": request.desktop_context,
-            }
-        },
-    )
+    if request.agent != "idle":
+        if request.wasIdle:
+            return { "reply": "None", "commands": [] } # missing block
 
-    return {
-        "reply": result["messages"][-1].content,
-        "commands": result.get("ui_commands", []),
-    }
+        result = graph.invoke(
+            {
+                "messages": [
+                    {"role": "user", "content": request.message}
+                ],
+                "ui_commands": [],
+                "tool_rounds": 0,
+            },
+            {
+                "configurable": {
+                    "agent": request.agent,
+                    "listening": request.listening,
+                    "desktop_context": request.desktop_context,
+                }
+            },
+        )
+
+        request.wasIdle = False
+
+        return {
+            "reply": result["messages"][-1].content,
+            "commands": result.get("ui_commands", []),
+        }

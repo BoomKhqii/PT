@@ -18,10 +18,14 @@ from pathlib import Path
 from piper import PiperVoice  # Loads the local text-to-speech voice model.
 # Package execution and direct script execution need different import paths.
 
+from datetime import date, datetime
+import os
+
 if __package__:
     from .pt_speech import speak
 else:
     from pt_speech import speak
+
 
 # Windows treats this color as fully transparent; window alpha controls the rest.
 TRANSPARENT = "#ff00ff"
@@ -30,7 +34,7 @@ FIELD = PANEL
 TEXT = "#eeeeee"
 MUTED = "#c0c0c0"
 # Allow thinking pauses between Whisper segments before sending the full turn.
-SPEECH_SEND_DELAY = 5.0
+SPEECH_SEND_DELAY = 2.5
 # Theme names describe the desktop behind PT. The panel contrasts with it.
 # muted is placeholder/disabled text; hover is the selected or hovered surface.
 THEMES = {
@@ -46,6 +50,11 @@ def main():
 
     speaking = False
     voice_output_enabled = True
+    wasIdle = False
+
+
+    if selected_agent == "idle":
+        wasIdle = True
 
     def set_response(text):
         """Set preview content and resize the panel. Call on the Tk UI thread."""
@@ -166,18 +175,23 @@ def main():
 
     # Workers put results here; only the Tk thread reads them and updates widgets.
     replies = queue.Queue()
+
     # The reader queues individual segments for display and end-of-block markers
     # for the delayed send. Tk owns the accumulated speech draft.
     transcripts = queue.Queue()
     speech_parts = []
     speech_context = "unknown"
     speech_deadline = None
+
     # Keep only the last eight spoken answers and their playback time ranges.
     recent_playback = deque(maxlen=8)
+
     # Load the voice lazily on the first spoken reply and reuse it afterward.
     voice = None
+
     # The audio worker signals completion here, including when playback fails.
     speech_done = queue.Queue()
+
     # Prevent simultaneous sends and microphone restarts while PT speaks.
     speaking = False
 
@@ -286,41 +300,59 @@ def main():
 
     def request_reply(message, agent, context, was_listening):
         """Send plain values to the backend and queue a reply or readable error."""
+        nonlocal wasIdle
+
         # Runs in a worker thread. Communicate with the UI through the queue.
         try:
             # Send one completed request to the local FastAPI server. This waits
             # for a complete JSON answer with a 300-second request timeout.
-            result = requests.post(
-                "http://127.0.0.1:8000/chat",
-                json={"message": message, "agent": agent, "desktop_context": context,
-                      "listening": was_listening},
-                timeout=300,
-            )
-            result.raise_for_status()
-            # raise_for_status raises for HTTP errors such as 422 or 500.
+            if agent != "idle":
+                result = requests.post(
+                    "http://127.0.0.1:8000/chat",
+                    json={"message": message, "agent": agent, "desktop_context": context,
+                          "listening": was_listening, "wasIdle": wasIdle},
+                    timeout=300,
+                )
 
-            # server.py returns a JSON object containing the completed reply.
-            payload = result.json()
-            answer = payload["reply"]
-            if not isinstance(answer, str):
-                raise ValueError("The server returned an invalid reply.")
+                result.raise_for_status()
+                # raise_for_status raises for HTTP errors such as 422 or 500.
 
-            commands = payload.get("commands", [])
+                # server.py returns a JSON object containing the completed reply.
+                payload = result.json()
+                answer = payload["reply"]
+                if not isinstance(answer, str):
+                    raise ValueError("The server returned an invalid reply.")
 
-            if not isinstance(commands, list):
-                raise ValueError("Invalid commands response.")
+                commands = payload.get("commands", [])
 
-            for command in commands:
-                if (
-                    not isinstance(command, dict)
-                    or command.get("action") != "set_voice_output"
-                    or not isinstance(command.get("enabled"), bool)
-                ):
-                    raise ValueError("Invalid voice command.")
+                if not isinstance(commands, list):
+                    raise ValueError("Invalid commands response.")
 
-            replies.put((answer, True, commands))
-            # True means a successful reply; errors are queued with False below
-            # so the UI displays them without speaking them.
+                for command in commands:
+                    if (
+                        not isinstance(command, dict)
+                        or command.get("action") != "set_voice_output"
+                        or not isinstance(command.get("enabled"), bool)
+                    ):
+                        raise ValueError("Invalid voice command.")
+
+                replies.put((answer, True, commands))
+                # True means a successful reply; errors are queued with False below
+                # so the UI displays them without speaking them.
+
+            else:
+                wasIdle = True
+                # 1. Define the folder (removed the leading '\' so it stays in your project folder)
+                folder = "transcript"
+                os.makedirs(folder, exist_ok=True)  # Creates the folder if it doesn't exist
+
+                # 2. Build the full file path
+                file_path = os.path.join(folder, date.today().strftime("%Y-%m-%d") + ".txt")
+
+                # 3. Open in "a" (append) mode to create or add to the end
+                with open(file_path, "a", encoding="utf-8") as file:
+                    file.write(datetime.now().strftime("%I:%M:%S %p") + " " + message +"\n")
+
         except (requests.RequestException, ValueError, KeyError) as error:
             # Route failures through the same display path as successful replies.
             replies.put((f"Could not get a reply: {error}", False, []))
@@ -351,6 +383,8 @@ def main():
         speech_parts.clear()
         speech_deadline = None
 
+        agent = selected_agent.get()
+
         # Capture the microphone state before stopping it; send that earlier
         # state to the backend as the request's listening flag.
         was_listening = listener is not None and listener.poll() is None
@@ -359,8 +393,12 @@ def main():
         agent_button.configure(state="disabled")
 
         # Freeze selection until completion so the visible agent matches this reply.
-        agent = selected_agent.get()
-        set_response("Thinking…")
+        if agent != "idle":
+            set_response("Thinking…")
+        else:
+            set_response("logged in " + date.today().strftime("%Y-%m-%d") + ".txt: " + message)
+            sending = False
+            start_microphone()
 
         # The network call runs separately so it cannot block Tk's event loop.
         # A daemon worker does not keep the orb process alive after closing it.
@@ -451,8 +489,9 @@ def main():
                         toggle_chat()
                 elif kind == "end" and speech_parts:
                     speech_deadline = perf_counter() + SPEECH_SEND_DELAY
-                    set_response("You: " + " ".join(speech_parts)
-                                 + f"\n\nWaiting {SPEECH_SEND_DELAY:g}s for you to continue…")
+                    if perf_counter() >= speech_deadline:
+                        set_response("You: " + " ".join(speech_parts)
+                                     + f"\n\nWaiting {SPEECH_SEND_DELAY:g}s for you to continue…")
 
             if speech_parts and speech_deadline is not None and perf_counter() >= speech_deadline:
                 dispatch(" ".join(speech_parts), speech_context)
