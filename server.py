@@ -13,6 +13,12 @@ from main import speak
 from piper import PiperVoice
 from pathlib import Path
 
+from concurrent.futures import ThreadPoolExecutor # For running the trigger in a separate thread
+
+from Agents.idle import SYSTEM_PROMPT as idle_extraction_prompt
+
+import json
+
 # FastAPI discovers this application when running "fastapi dev server.py".
 app = FastAPI()
 
@@ -43,30 +49,53 @@ class ChatRequest(BaseModel):
 # The JSON fields become attributes of the validated ChatRequest object.
 def chat(request: ChatRequest):
 
-    if request.agent != "idle":
-        if request.wasIdle:
-            return { "reply": "None", "commands": [] } # missing block
+    state = {
+        "messages": [
+            {"role": "user", "content": request.message}
+        ],
+        "ui_commands": [],
+        "tool_rounds": 0,
+    }
 
-        result = graph.invoke(
-            {
-                "messages": [
-                    {"role": "user", "content": request.message}
-                ],
-                "ui_commands": [],
-                "tool_rounds": 0,
-            },
-            {
-                "configurable": {
-                    "agent": request.agent,
-                    "listening": request.listening,
-                    "desktop_context": request.desktop_context,
-                }
-            },
-        )
-
-        request.wasIdle = False
-
-        return {
-            "reply": result["messages"][-1].content,
-            "commands": result.get("ui_commands", []),
+    pt_config = {
+        "configurable": {
+            "agent": request.agent,
+            "listening": request.listening,
+            "desktop_context": request.desktop_context,
         }
+    }
+
+    idle_extraction_config = {
+        "configurable": {
+            "agent": "idle",
+            "listening": request.listening,
+            "desktop_context": request.desktop_context,
+        }
+    }
+
+    with ThreadPoolExecutor(max_workers=2) as worker:
+        if request.agent != "idle":
+            idle_job = None
+
+            if request.wasIdle:
+                request.wasIdle = False 
+                idle_job = worker.submit(
+                    graph.invoke, state, idle_extraction_config
+                )
+
+            main_job = worker.submit(graph.invoke, state, pt_config)
+            result_main = main_job.result()
+
+            response = {
+                "reply": result_main["messages"][-1].content,
+                "commands": result_main.get("ui_commands", []),
+            }
+
+            # Inside the existing idle_job block
+            if idle_job is not None:
+                result_idle = idle_job.result()
+                idle_content = result_idle["messages"][-1].content
+
+                response["idle"] = json.loads(idle_content)
+
+            return response

@@ -21,6 +21,8 @@ from piper import PiperVoice  # Loads the local text-to-speech voice model.
 from datetime import date, datetime
 import os
 
+import json
+
 if __package__:
     from .pt_speech import speak
 else:
@@ -320,6 +322,14 @@ def main():
                 # server.py returns a JSON object containing the completed reply.
                 payload = result.json()
                 answer = payload["reply"]
+
+                idle_result = payload.get("idle") # Optional idle data returned by the server
+                if idle_result is not None: # obtains the idle data if it exists
+                    session = idle_result["session"]
+                    status = idle_result["status"]
+                    updates = idle_result["updates"]
+                    observations = idle_result["session_observations"]
+
                 if not isinstance(answer, str):
                     raise ValueError("The server returned an invalid reply.")
 
@@ -336,7 +346,7 @@ def main():
                     ):
                         raise ValueError("Invalid voice command.")
 
-                replies.put((answer, True, commands))
+                replies.put((answer, True, commands, idle_result))
                 # True means a successful reply; errors are queued with False below
                 # so the UI displays them without speaking them.
 
@@ -355,7 +365,7 @@ def main():
 
         except (requests.RequestException, ValueError, KeyError) as error:
             # Route failures through the same display path as successful replies.
-            replies.put((f"Could not get a reply: {error}", False, []))
+            replies.put((f"Could not get a reply: {error}", False, [], None))
 
     def send_message(_event=None):
         """Validate the draft, capture the agent, and launch one HTTP request."""
@@ -408,6 +418,26 @@ def main():
             daemon=True,
         ).start()
 
+    def idle_extraction_request(session, status, updates, observations):
+        folder = "transcript"
+        os.makedirs(folder, exist_ok=True)
+
+        file_path = os.path.join(
+            folder,
+            date.today().strftime("%Y-%m-%d_important_details.txt"),
+        )
+
+        extracted = {
+            "session": session,
+            "status": status,
+            "updates": updates,
+            "session_observations": observations,
+        }
+
+        with open(file_path, "a", encoding="utf-8") as file:
+            file.write(json.dumps(extracted, indent=2, ensure_ascii=False))
+            file.write("\n\n")
+
     def check_replies():
         """Poll the thread-safe queue every 50 ms without blocking Tk."""
         # This callback runs on the UI thread and never waits for a result.
@@ -427,10 +457,19 @@ def main():
             if not state.opened:
                 toggle_chat()
         try:
-            answer, success, commands = replies.get_nowait()
+            answer, success, commands, idle_result = replies.get_nowait()
         except queue.Empty:
             pass
         else:
+
+            if idle_result is not None: # obtains the idle data if it exists
+                idle_extraction_request(
+                    idle_result["session"], 
+                    idle_result["status"], 
+                    idle_result["updates"], 
+                    idle_result["session_observations"]
+                )
+
             set_response(answer)
             sending = False
 

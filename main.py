@@ -269,6 +269,10 @@ def ask_pt(
         timeout=120
     )
 
+    if not response.ok:
+        print(f"Ollama error for {agent}: {response.status_code}")
+        print(response.text)
+
     response.raise_for_status()
     data = response.json()
     reply = data["message"]
