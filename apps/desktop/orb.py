@@ -18,7 +18,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from time import perf_counter  # Elapsed-time clock for animation and audio timing.
 
-from logic import StatusIcon, make_draggable, SOUND_LABEL, listening_context, has_speech, is_playback_echo, background_brightness
+from logic import StatusIcon, make_draggable, listening_context, has_speech, is_playback_echo, background_brightness
 
 import state 
 

@@ -18,12 +18,44 @@ from concurrent.futures import ThreadPoolExecutor # For running the trigger in a
 from Agents.idle import SYSTEM_PROMPT as idle_extraction_prompt
 
 import json
+from fastapi import FastAPI, HTTPException
 
 # FastAPI discovers this application when running "fastapi dev server.py".
 app = FastAPI()
 
 # Compile once when server.py is imported.
 graph = builder.compile()
+
+def validate_idle_result(content):
+    try:
+        extracted = json.loads(content)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"Invalid idle JSON at line {error.lineno}, "
+            f"column {error.colno}: {error.msg}"
+        ) from error
+
+    if not isinstance(extracted, dict):
+        raise ValueError("Idle output must be a JSON object.")
+
+    expected_types = {
+        "session": dict,
+        "status": str,
+        "updates": list,
+        "session_observations": dict,
+    }
+
+    for field, expected_type in expected_types.items():
+        if not isinstance(extracted.get(field), expected_type):
+            raise ValueError(
+                f"Idle field '{field}' must be "
+                f"{expected_type.__name__}."
+            )
+
+    if not all(isinstance(update, dict) for update in extracted["updates"]):
+        raise ValueError("Each idle update must be a JSON object.")
+
+    return extracted
 
 class ChatRequest(BaseModel):
     # Validate incoming JSON and restrict agent names before calling PT.
@@ -40,9 +72,7 @@ class ChatRequest(BaseModel):
     
     # The specialist selected in the orb's agent menu.
     agent: Literal["general", "personal", "academic", "trading", "idle"] = "general"
-
-    wasIdle: bool = False # if Agent is general but wasIdle is true ->  Process raw text and reply to user query concurrently
-
+    
 
 @app.post("/chat")
 # Register chat() as the handler for HTTP POST requests to /chat.
@@ -73,17 +103,12 @@ def chat(request: ChatRequest):
         }
     }
 
-    with ThreadPoolExecutor(max_workers=2) as worker:
+    with ThreadPoolExecutor(max_workers=3) as worker:
         if request.agent != "idle":
-            idle_job = None
-
-            if request.wasIdle:
-                request.wasIdle = False 
-                idle_job = worker.submit(
-                    graph.invoke, state, idle_extraction_config
-                )
-
-            main_job = worker.submit(graph.invoke, state, pt_config)
+            main_job = worker.submit(
+                    graph.invoke, state, pt_config
+            )
+            
             result_main = main_job.result()
 
             response = {
@@ -91,11 +116,27 @@ def chat(request: ChatRequest):
                 "commands": result_main.get("ui_commands", []),
             }
 
-            # Inside the existing idle_job block
-            if idle_job is not None:
+            return response
+
+        if request.agent == "idle":
+            idle_job = worker.submit(
+                graph.invoke,
+                state,
+                idle_extraction_config,
+            )
+
+            try:
                 result_idle = idle_job.result()
                 idle_content = result_idle["messages"][-1].content
+                extracted = validate_idle_result(idle_content)
 
-                response["idle"] = json.loads(idle_content)
+            except ValueError as error:
+                print(f"Idle extraction rejected: {error}")
 
-            return response
+                raise HTTPException(
+                    status_code=502,
+                    detail=str(error),
+                ) from error
+
+            return {"idle": extracted}
+

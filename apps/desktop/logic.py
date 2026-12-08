@@ -9,26 +9,18 @@ from pathlib import Path
 import math
 from time import perf_counter  # Elapsed-time clock for animation and audio timing.
 
-
-# Whisper may output bracketed sound descriptions. Compile this pattern once so
-# speech filtering and echo matching can remove those labels from every segment.
-SOUND_LABEL = re.compile(
-    r"(?:\[|\()\s*(?:clapping|applause|silence|no (?:sound|speech|noise)|"
-    r"blank[_ ]audio|music(?: playing)?|background noise|laughter|inaudible)"
-    r"\s*(?:\]|\))", re.IGNORECASE
-)
-
 def has_speech(text):
     # Strip known sound labels, then require at least one Unicode letter or digit.
     # [^\W_] excludes punctuation, whitespace, and underscores.
-    return bool(re.search(r"[^\W_]", SOUND_LABEL.sub("", text)))
+    cleaned = re.sub(r'\[[^\]]*\]', '', text)
+    return bool(re.search(r'[^\W_]', cleaned))
 
 def is_playback_echo(text, heard_at, recent_playback):
     # Detect microphone transcripts that repeat something PT recently said.
     def words(value):
         # Normalize case and punctuation, remove sound labels, and normalize
         # Whisper's "jah" spelling to "ja" before comparing word sequences.
-        return re.findall(r"\w+", SOUND_LABEL.sub("", value).casefold().replace("jah", "ja"))
+        return re.findall(r"\w+", re.sub(r'\[[^\]]*\]', '', value).casefold().replace("jah", "ja"))
 
     heard = words(text)
     if not heard:

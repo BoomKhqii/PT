@@ -182,6 +182,50 @@ def ask_pt(
     desktop_context="unknown",
     tool_messages=None,
 ):
+
+    if agent == "idle":
+        response = requests.post(
+            "http://localhost:11434/api/chat",
+            json={
+                "model": MODEL,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": AGENTS["idle"],
+                    },
+                    {
+                        "role": "user",
+                        "content": message,
+                    },
+                ],
+                "format": "json",
+                "think": False,
+                "stream": False,
+            },
+            timeout=120,
+        )
+
+        response.raise_for_status()
+        data = response.json()
+        reply = data["message"]
+
+        print(
+            "Idle model result:",
+            "done_reason=", data.get("done_reason"),
+            "prompt_tokens=", data.get("prompt_eval_count"),
+            "output_tokens=", data.get("eval_count"),
+        )
+
+        if reply.get("tool_calls"):
+            raise ValueError("Idle extraction returned unexpected tool calls.")
+
+        content = reply.get("content")
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Idle extraction returned empty content.")
+
+        return AIMessage(content=content)
+
     conn = sqlite3.connect('pt.db')
 
     # Step 1: PT decides which agent to use

@@ -5,7 +5,7 @@ import queue  # Safely carries replies from the HTTP thread to the UI thread.
 import threading  # Keeps waiting for a reply from freezing the interface.
 import requests  # Sends a message and selected agent to PT's local backend.
 
-from logic import StatusIcon, make_draggable, SOUND_LABEL, listening_context, has_speech, is_playback_echo, background_brightness
+from logic import StatusIcon, make_draggable, listening_context, has_speech, is_playback_echo, background_brightness
 
 from orb import orb
 
@@ -23,11 +23,14 @@ import os
 
 import json
 
+import tiktoken
+
+from idle_behaviour import start_reader
+
 if __package__:
     from .pt_speech import speak
 else:
     from pt_speech import speak
-
 
 # Windows treats this color as fully transparent; window alpha controls the rest.
 TRANSPARENT = "#ff00ff"
@@ -46,17 +49,42 @@ THEMES = {
               "hover": "#d2d9e0"},
 }
 
+def idle_extraction_request(message):
+    result = requests.post(
+        "http://127.0.0.1:8000/chat",
+        json={
+            "message": message,
+            "agent": "idle",
+            "desktop_context": "unknown",
+            "listening": True,
+        },
+        timeout=300,
+    )
+
+    if not result.ok:
+        raise RuntimeError(
+            f"Idle server returned {result.status_code}: "
+            f"{result.text[:500]}"
+        )
+
+    payload = result.json()
+    extracted = payload.get("idle")
+
+    if not isinstance(extracted, dict):
+        raise ValueError("Server response is missing idle results.")
+
+    return extracted
+
 def main():
     """Build the interface and start Tk's event loop."""
     orb_window, picker, selected_agent, ui_state, mic_shell, mic_button, agent_shell, agent_button, send_shell, send_button, current_theme, draw_choices, content, header, composer, size, width, height, chat, surface, response_box, capsule, controls, draft, close_button = orb()
 
     speaking = False
     voice_output_enabled = True
-    wasIdle = False
-
+    was_idle = False
 
     if selected_agent == "idle":
-        wasIdle = True
+        was_idle = True
 
     def set_response(text):
         """Set preview content and resize the panel. Call on the Tk UI thread."""
@@ -231,19 +259,26 @@ def main():
         # whole block. Whisper itself still determines when text becomes available.
         with process.stdout as lines:
             for line in lines:
+
                 # Extract speech following timestamps such as
                 # [00:00:01.000 --> 00:00:03.000]. Ignore other log lines.
                 segment = re.match(r"^\[[\d:.,]+ --> [\d:.,]+\]\s*(.+)", line)
+
                 if segment:
-                    message = SOUND_LABEL.sub("", segment.group(1)).strip()
+                    message = re.sub(r'\[[^\]]*\]', '', segment.group(1)).strip()
+
                     if has_speech(message):
                         transcripts.put(("segment", message, listening_context(),
                                          perf_counter(), generation))
+
                 elif re.fullmatch(r"### Transcription \d+ END", line.strip()):
+
                     # Mark the end so the UI starts its thinking-pause allowance.
                     transcripts.put(("end", "", "unknown", perf_counter(), generation))
+
         # stdout closes when the process exits. Collect its exit code.
         exit_code = process.wait()
+
         # Intentional stops clear listener first, so they don't report an error.
         if listener is process:
             listener_errors.put(f"Microphone listener stopped (exit {exit_code}).")
@@ -302,17 +337,21 @@ def main():
 
     def request_reply(message, agent, context, was_listening):
         """Send plain values to the backend and queue a reply or readable error."""
-        nonlocal wasIdle
-
         # Runs in a worker thread. Communicate with the UI through the queue.
         try:
+            nonlocal was_idle
             # Send one completed request to the local FastAPI server. This waits
             # for a complete JSON answer with a 300-second request timeout.
             if agent != "idle":
+                result = re
+                if was_idle:
+                    was_idle = False
+                    "finish the rest of the idle extraction request"
+
                 result = requests.post(
                     "http://127.0.0.1:8000/chat",
                     json={"message": message, "agent": agent, "desktop_context": context,
-                          "listening": was_listening, "wasIdle": wasIdle},
+                          "listening": was_listening},
                     timeout=300,
                 )
 
@@ -322,13 +361,6 @@ def main():
                 # server.py returns a JSON object containing the completed reply.
                 payload = result.json()
                 answer = payload["reply"]
-
-                idle_result = payload.get("idle") # Optional idle data returned by the server
-                if idle_result is not None: # obtains the idle data if it exists
-                    session = idle_result["session"]
-                    status = idle_result["status"]
-                    updates = idle_result["updates"]
-                    observations = idle_result["session_observations"]
 
                 if not isinstance(answer, str):
                     raise ValueError("The server returned an invalid reply.")
@@ -346,12 +378,11 @@ def main():
                     ):
                         raise ValueError("Invalid voice command.")
 
-                replies.put((answer, True, commands, idle_result))
-                # True means a successful reply; errors are queued with False below
-                # so the UI displays them without speaking them.
-
+                replies.put((answer, True, commands, None))
+                    # True means a successful reply; errors are queued with False below
+                    # so the UI displays them without speaking them.
             else:
-                wasIdle = True
+                was_idle = True
                 # 1. Define the folder (removed the leading '\' so it stays in your project folder)
                 folder = "transcript"
                 os.makedirs(folder, exist_ok=True)  # Creates the folder if it doesn't exist
@@ -398,7 +429,10 @@ def main():
         # Capture the microphone state before stopping it; send that earlier
         # state to the backend as the request's listening flag.
         was_listening = listener is not None and listener.poll() is None
-        stop_microphone()
+
+        if agent != "idle":
+            stop_microphone()
+
         send_button.configure(state="disabled")
         agent_button.configure(state="disabled")
 
@@ -408,7 +442,6 @@ def main():
         else:
             set_response("logged in " + date.today().strftime("%Y-%m-%d") + ".txt: " + message)
             sending = False
-            start_microphone()
 
         # The network call runs separately so it cannot block Tk's event loop.
         # A daemon worker does not keep the orb process alive after closing it.
@@ -418,31 +451,13 @@ def main():
             daemon=True,
         ).start()
 
-    def idle_extraction_request(session, status, updates, observations):
-        folder = "transcript"
-        os.makedirs(folder, exist_ok=True)
-
-        file_path = os.path.join(
-            folder,
-            date.today().strftime("%Y-%m-%d_important_details.txt"),
-        )
-
-        extracted = {
-            "session": session,
-            "status": status,
-            "updates": updates,
-            "session_observations": observations,
-        }
-
-        with open(file_path, "a", encoding="utf-8") as file:
-            file.write(json.dumps(extracted, indent=2, ensure_ascii=False))
-            file.write("\n\n")
-
     def check_replies():
         """Poll the thread-safe queue every 50 ms without blocking Tk."""
         # This callback runs on the UI thread and never waits for a result.
+
         nonlocal speech_context, speech_deadline
         nonlocal sending, speaking, voice_output_enabled
+
         # get_nowait raises queue.Empty immediately if no item is available.
         # Each section checks its own queue, then lets the UI continue.
         try:
@@ -454,22 +469,15 @@ def main():
             speech_parts.clear()
             speech_deadline = None
             set_response(error)
+
             if not state.opened:
                 toggle_chat()
+
         try:
             answer, success, commands, idle_result = replies.get_nowait()
         except queue.Empty:
             pass
         else:
-
-            if idle_result is not None: # obtains the idle data if it exists
-                idle_extraction_request(
-                    idle_result["session"], 
-                    idle_result["status"], 
-                    idle_result["updates"], 
-                    idle_result["session_observations"]
-                )
-
             set_response(answer)
             sending = False
 
@@ -491,6 +499,7 @@ def main():
             else:
                 start_microphone()
 
+        # Check for completed speech playback and queue it for display.
         try:
             spoken, started, ended = speech_done.get_nowait()
         except queue.Empty:
@@ -618,6 +627,68 @@ def main():
         pending_theme = target
         orb_window.after(900, check_background)
 
+    extraction_queue = queue.Queue()
+    extraction_stop = threading.Event()
+
+
+    def extraction_worker():
+        while True:
+            pending_path = extraction_queue.get()
+
+            try:
+                batch = json.loads(
+                    pending_path.read_text(encoding="utf-8")
+                )
+
+                extracted = idle_extraction_request(batch["text"])
+
+                output_path = (
+                    pending_path.parent.parent
+                    / f"{batch['transcript_date']}_details.txt"
+                )
+
+                saved_result = {
+                    "batch_id": batch["batch_id"],
+                    **extracted,
+                }
+
+                with output_path.open("a", encoding="utf-8") as file:
+                    file.write(
+                        json.dumps(
+                            saved_result,
+                            indent=2,
+                            ensure_ascii=False,
+                        )
+                    )
+                    file.write("\n\n")
+
+                # Acknowledge only after the details write succeeds.
+                pending_path.unlink()
+
+                print(f"Extraction saved: {batch['batch_id']}")
+
+            except Exception as error:
+                # The pending file remains available for retry.
+                print(
+                    f"Extraction failed; retained {pending_path}: "
+                    f"{error}"
+                )
+
+            finally:
+                extraction_queue.task_done()
+
+
+    threading.Thread(
+        target=extraction_worker,
+        daemon=True,
+    ).start()
+
+    threading.Thread(
+        target=start_reader,
+        args=(extraction_queue, extraction_stop),
+        daemon=True,
+    ).start()
+
     apply_theme(current_theme)
     # Start theme detection after Tk has had time to position its windows.
     orb_window.after(300, check_background)
@@ -626,7 +697,7 @@ def main():
     try:
         orb_window.mainloop()
     finally:
-        # Closing the interface also stops its Whisper subprocess.
+        extraction_stop.set()
         stop_microphone()
 
 
