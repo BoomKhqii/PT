@@ -20,11 +20,24 @@ from Agents.idle import SYSTEM_PROMPT as idle_extraction_prompt
 import json
 from fastapi import FastAPI, HTTPException
 
-# FastAPI discovers this application when running "fastapi dev server.py".
-app = FastAPI()
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import MessagesState, StateGraph, START, END
+from langchain_core.runnables import RunnableConfig
 
-# Compile once when server.py is imported.
-graph = builder.compile()
+from contextlib import asynccontextmanager
+from main import builder, checkpoint_path
+
+@asynccontextmanager
+async def lifespan(app: FastAPI): # attaching the checkpointer to the app state so it can be accessed in the chat endpoint
+    with SqliteSaver.from_conn_string(str(checkpoint_path)) as checkpointer:
+        app.state.graph = builder.compile(checkpointer=checkpointer)
+        yield
+
+app = FastAPI(lifespan=lifespan)
+
+# Keep passive extraction separate from conversation history.
+idle_graph = builder.compile()
 
 def validate_idle_result(content):
     try:
@@ -73,6 +86,7 @@ class ChatRequest(BaseModel):
     # The specialist selected in the orb's agent menu.
     agent: Literal["general", "personal", "academic", "trading", "idle"] = "general"
     
+    thread_id: str
 
 @app.post("/chat")
 # Register chat() as the handler for HTTP POST requests to /chat.
@@ -89,6 +103,7 @@ def chat(request: ChatRequest):
 
     pt_config = {
         "configurable": {
+            "thread_id": request.thread_id,
             "agent": request.agent,
             "listening": request.listening,
             "desktop_context": request.desktop_context,
@@ -97,6 +112,7 @@ def chat(request: ChatRequest):
 
     idle_extraction_config = {
         "configurable": {
+            "thread_id": request.thread_id,
             "agent": "idle",
             "listening": request.listening,
             "desktop_context": request.desktop_context,
@@ -106,7 +122,9 @@ def chat(request: ChatRequest):
     with ThreadPoolExecutor(max_workers=3) as worker:
         if request.agent != "idle":
             main_job = worker.submit(
-                    graph.invoke, state, pt_config
+                app.state.graph.invoke,
+                state,
+                pt_config,
             )
             
             result_main = main_job.result()
@@ -120,7 +138,7 @@ def chat(request: ChatRequest):
 
         if request.agent == "idle":
             idle_job = worker.submit(
-                graph.invoke,
+                app.state.graph.invoke,
                 state,
                 idle_extraction_config,
             )

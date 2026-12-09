@@ -25,6 +25,8 @@ import json
 
 import tiktoken
 
+from uuid import uuid4
+
 from idle_behaviour import start_reader
 
 if __package__:
@@ -49,7 +51,7 @@ THEMES = {
               "hover": "#d2d9e0"},
 }
 
-def idle_extraction_request(message):
+def idle_extraction_request(message, thread_id):
     result = requests.post(
         "http://127.0.0.1:8000/chat",
         json={
@@ -57,6 +59,7 @@ def idle_extraction_request(message):
             "agent": "idle",
             "desktop_context": "unknown",
             "listening": True,
+            "thread_id": thread_id
         },
         timeout=300,
     )
@@ -85,6 +88,8 @@ def main():
 
     if selected_agent == "idle":
         was_idle = True
+    
+    thread_id = str(uuid4())  # Generate a unique thread ID for the conversation
 
     def set_response(text):
         """Set preview content and resize the panel. Call on the Tk UI thread."""
@@ -351,7 +356,7 @@ def main():
                 result = requests.post(
                     "http://127.0.0.1:8000/chat",
                     json={"message": message, "agent": agent, "desktop_context": context,
-                          "listening": was_listening},
+                          "listening": was_listening, "thread_id": thread_id},
                     timeout=300,
                 )
 
@@ -640,7 +645,7 @@ def main():
                     pending_path.read_text(encoding="utf-8")
                 )
 
-                extracted = idle_extraction_request(batch["text"])
+                extracted = idle_extraction_request(batch["text"], thread_id)
 
                 output_path = (
                     pending_path.parent.parent

@@ -379,6 +379,9 @@ def conversation_node(state: PTState, config: RunnableConfig):
     # ask_pt now returns an AIMessage containing text and any tool calls.
     return {"messages": [answer]}
 
+def checkpoint_state(state: PTState, config: RunnableConfig):
+    "saves the memory state to the database for the current conversation thread"
+
 def route_after_conversation(state):
     last_message = state["messages"][-1]
 
