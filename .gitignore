@@ -1,1 +1,69 @@
 /Whisper/ggml-base.bin
+/transcript/2026-12-04.txt
+
+# Python caches, environments, and build outputs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Local editor and operating-system metadata
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local secrets and Google authorization tokens
+.env
+.env.*
+!.env.example
+!.env.*.example
+credentials.json
+client_secret*.json
+token.json
+token.pickle
+secrets/
+*.pem
+*.key
+
+# Conversation checkpoints, personal memories, and SQLite sidecar files
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Private transcripts, recordings, imported documents, and generated indexes
+/transcript/
+/data/
+/memory/index/
+/logs/
+/backups/
+/output.wav
+/test.wav
+*.log
+*.tmp
+
+# Downloaded speech models and Whisper runtime binaries
+*.onnx
+*.onnx.json
+/Whisper/ggml-*.bin
+/Whisper/*.exe
+/Whisper/*.dll
+
+# Frontend dependencies and generated builds
+node_modules/
+.next/
+coverage/
