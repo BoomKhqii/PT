@@ -2,9 +2,9 @@
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. These are planned capabilities; inherited technology choices remain proposals.
 
-For the initial single-user installation, SQLite stores structured operational records, while original documents and generated artifacts live in a managed file store.
+For the inherited local-prototype proposal, SQLite stores structured operational records, while original documents and generated artifacts live in a managed file store.
 
 ### Core entities
 
@@ -34,7 +34,7 @@ Additional indexes would support semantic retrieval, full-text search, and effic
 ### Data storage separation
 
 ```
-PT Data Directory
+Rika Data Directory
 |
 +-- pt.db                  Structured records
 +-- indexes/               Semantic indexes
@@ -52,3 +52,7 @@ PT Data Directory
 Do not place everything inside SQLite. Large PDFs, audio, and model weights belong in the filesystem or object storage.
 
 Database records should reference files using controlled identifiers, rather than allowing arbitrary user-supplied paths.
+
+## Proposed lecture and review records
+
+Add records for teaching periods, subjects, lectures, audio/video sources, timestamped transcript segments, transcript versions, correction evidence, review decisions, questions, and feedback. Link corrections to original audio and PDF versions. These entities are proposed additions, with schema and relationships to be designed.

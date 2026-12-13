@@ -2,9 +2,9 @@
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. These are planned capabilities; inherited technology choices remain proposals.
 
-PT requires a tool registry: a collection of predefined actions the assistant may request.
+Rika requires a tool registry: a collection of predefined actions the assistant may request.
 
 The LLM should only produce a structured proposal. A separate tool executor validates permissions, inputs, environment, and expected effects.
 
@@ -66,8 +66,7 @@ A tool result should contain at least `status`, `output`, `error_code`, `artifac
 | Low-impact write | Create new revision PDF                      | Allow in designated workspace         |
 | Moderate write   | Edit a document, create a reminder           | Validate and confirm when appropriate |
 | High-impact      | Delete files, send messages, change settings | Explicit confirmation                 |
-| Critical         | Place trade, change broker risk settings     | Disabled in initial versions          |
 
-Each agent receives only its required tools. The Academic Agent should not inherit trading privileges simply because it runs inside PT.
+Each academic workflow receives access only to its required tools and sources.
 
 Permissions must be enforced by code, not solely through the model's system prompt.

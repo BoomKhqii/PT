@@ -1,13 +1,16 @@
-# Multi-agent architecture
+# Academic workflow organization
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. This document describes planned behavior. Technical choices and implementation sequences marked as proposals require review.
 
-PT has one central orchestrator and three domain specialists. They share inference, memory, storage, and execution infrastructure; each receives only its permitted tools.
+The revised plan groups capabilities around student activities.
 
-- [Academic Agent — first major release](academic.md)
-- [Personal Agent](personal.md)
-- [Trading Agent — later release](trading.md)
+- Lecture ingestion, transcription, and contextual validation.
+- Academic retrieval and source-grounded explanations.
+- Notes, practice questions, and saved study feedback. Meeting gap analysis is grouped with future online-meeting support.
+- Academic tasks, deadlines, and calendar synchronization.
 
-Academic workflows are the first major release. Personal productivity expands the platform; Trading analytics follows later. See [orchestration](../architecture/orchestrator.md) and [tool execution](../architecture/tool-execution.md).
+These can share one orchestrator, inference service, and storage layer. Independent model agents for each capability remain an implementation choice.
+
+See [academic workflows](academic.md), [orchestration](../architecture/orchestrator.md), and [student scope](../rika/student-workspace-scope-learning-workflows-and-academic-organization.md).

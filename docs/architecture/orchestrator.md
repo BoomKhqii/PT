@@ -1,57 +1,31 @@
-# Core orchestrator
+# Student workflow orchestration
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. This document describes planned behavior. Technical choices and implementation sequences marked as proposals require review.
 
-The orchestrator manages requests from initial input through final response. It is responsible for selecting workflows, delegating work, tracking state, and determining whether the requested operation succeeded.
-
-The orchestrator manages workflow execution and calls the LLM when needed.
-
-### Processing workflow
+The orchestrator selects workflows, retrieves context, tracks progress, coordinates tools, and verifies results.
 
 ```mermaid
 flowchart TD
-    A[User request] --> B[Input normalization]
-    B --> C[Intent classification]
-    C --> D[Context assembly]
-    D --> E{Task complexity?}
-    E -->|Simple| F[Deterministic handler]
-    E -->|Complex| G[Workflow planner]
-    G --> H[Specialist agent]
-    F --> I[Tool proposal]
+    A[Student request or new lecture material] --> B[Resolve subject and teaching period]
+    B --> C[Retrieve relevant conversation, memories, and sources]
+    C --> D{Requested workflow}
+    D --> E[Transcribe and validate lecture]
+    D --> F[Answer or explain with evidence]
+    D --> G[Generate study material and evaluate attempts]
+    D --> H[Extract and review academic commitments]
+    E --> I[Tool validation and review when required]
+    G --> I
     H --> I
-    I --> J[Policy validation]
-    J --> K{Approval required?}
-    K -->|Yes| L[User confirmation]
-    K -->|No| M[Tool executor]
-    L -->|Approved| M
-    M --> N[Result verification]
-    N --> O[Response synthesis]
-    O --> P[Memory decision]
-    P --> Q[User response]
+    I --> J[Execute and verify]
+    J --> K[Save state, provenance, and results]
+    F --> K
+    K --> L[Return response, artifact, or progress]
 ```
 
-The orchestrator has seven main responsibilities.
+Simple navigation and record lookup can use deterministic handlers. Lecture processing, contextual correction, and study generation require multiple stages. LangGraph is a candidate for persisted workflow state and review checkpoints.
 
-| Component         | Function                                             |
-| ----------------- | ---------------------------------------------------- |
-| Intent classifier | Identify what the user wants                         |
-| Context builder   | Retrieve relevant conversation, memories, documents  |
-| Task planner      | Decompose complicated requests into steps            |
-| Agent router      | Select Academic, Personal, or Trading workflows      |
-| Tool coordinator  | Request and sequence allowed tool operations         |
-| State manager     | Preserve workflow progress, errors, and dependencies |
-| Result verifier   | Check execution status before reporting success      |
+A transcript-validation workflow receives timestamped audio, raw text, surrounding speech, and relevant PDF passages. It retains uncertain spans and inspectable corrections. See the [validation architecture](../rika/context-aware-lecture-transcript-validation-and-correction-architecture.md).
 
-### Deterministic vs agentic execution
-
-Not every request requires an LLM.
-
-Simple command: "Hey PT, open VS Code."
-
-A deterministic intent handler recognises the command, checks permission, calls a verified application-launch function, and reports the result. The LLM may not need to participate.
-
-Complex request: "Hey PT, review my Data Science lectures and generate a revision PDF concentrating on topics I struggled with."
-
-This requires document retrieval, contextual memory, planning, summarization, PDF generation, validation, and file delivery.The design uses LangGraph for complex workflows, with support for explicit workflow state, checkpoints, errors, and human approval stages.
+Long-running work uses background jobs with cancellation, retry limits, progress, and restart recovery. Review decisions and job results must be persisted before downstream generation proceeds.

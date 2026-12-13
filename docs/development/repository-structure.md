@@ -1,102 +1,36 @@
-# Proposed repository structure
+# Proposed student-workspace module layout
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. This document describes planned behavior. Technical choices and implementation sequences marked as proposals require review.
 
-```
-project-pt/
-|
-+-- README.md
-+-- pyproject.toml
-+-- .env.example
-+-- docs/
-|   +-- architecture.md
-|   +-- api-contracts.md
-|   +-- security-model.md
-|   +-- decisions/
-|
-+-- apps/
-|   +-- desktop/                 # Qt orb and controls
-|   +-- dashboard/               # React UI
-|
-+-- src/pt/
-|   +-- main.py
-|   +-- config/
-|   |
-|   +-- api/
-|   |   +-- routes/
-|   |   +-- events/
-|   |   +-- schemas/
-|   |
-|   +-- core/
-|   |   +-- orchestrator.py
-|   |   +-- router.py
-|   |   +-- state.py
-|   |   +-- planner.py
-|   |   +-- verifier.py
-|   |
-|   +-- agents/
-|   |   +-- academic/
-|   |   +-- personal/
-|   |   +-- trading/
-|   |
-|   +-- inference/
-|   |   +-- providers/
-|   |   +-- prompts/
-|   |   +-- model_registry.py
-|   |
-|   +-- voice/
-|   |   +-- capture.py
-|   |   +-- wakeword.py
-|   |   +-- vad.py
-|   |   +-- stt.py
-|   |   +-- tts.py
-|   |
-|   +-- memory/
-|   |   +-- manager.py
-|   |   +-- store.py
-|   |   +-- retrieval.py
-|   |
-|   +-- knowledge/
-|   |   +-- ingestion.py
-|   |   +-- extraction.py
-|   |   +-- chunking.py
-|   |   +-- embeddings.py
-|   |   +-- search.py
-|   |
-|   +-- tools/
-|   |   +-- registry.py
-|   |   +-- executor.py
-|   |   +-- validators.py
-|   |   +-- windows/
-|   |   +-- documents/
-|   |
-|   +-- documents/
-|   |   +-- pdf_renderer.py
-|   |   +-- quality_checks.py
-|   |
-|   +-- integrations/
-|   |   +-- calendar/
-|   |   +-- drive/
-|   |   +-- metatrader/
-|   |
-|   +-- scheduler/
-|   +-- security/
-|   +-- storage/
-|   +-- telemetry/
-|
-+-- migrations/
-+-- tests/
-|   +-- unit/
-|   +-- integration/
-|   +-- end_to_end/
-|   +-- evaluations/
-|
-+-- scripts/
-+-- benchmarks/
-+-- data/                       # Gitignored
-+-- logs/                       # Gitignored
+This is a logical organization proposal. It does not describe or move the current codebase.
+
+```text
+apps/
+  desktop/             Student interface and optional orb
+  dashboard/           Course navigation and review UI
+backend/
+  api/                 Requests, uploads, and progress events
+  core/                Workflow state, planning, and verification
+  inference/           Model adapters and prompts
+  capture/             Audio sources, recording, and timestamps
+  transcription/       Recognition and segment alignment
+  transcript_review/   Context validation, corrections, and review states
+  knowledge/           Extraction, chunking, retrieval, and citations
+  academic/            Notes, quizzes, and saved study feedback
+  memory/              Student context and long-term recall
+  documents/           Export and rendering
+  tools/               Validated operations and permissions
+  integrations/        Calendar and supplied course-file adapters
+  scheduling/          Tasks and reminders
+  storage/             Academic records and managed file references
+  jobs/                Background processing and recovery
+  security/            Authorization and credentials
+  telemetry/           Execution tracing and evaluation data
+migrations/
+tests/
+docs/
 ```
 
-The proposed layout organizes the first release as a modular application.
+Package names, repository root naming, and future native-client locations remain open for review. See [future implementations](../rika/future-platform-integrations-meeting-transcription-and-lecture-video-ingestion.md).

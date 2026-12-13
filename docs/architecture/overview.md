@@ -1,57 +1,29 @@
-# Overall system architecture
+# Rika system architecture
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. This document describes planned behavior. Technical choices and implementation sequences marked as proposals require review.
 
-PT (Personal Technology / Personal Assistant) is a Windows-first, locally hosted, modular AI assistant inspired by Jarvis. Its long-term purpose is to become an intelligent operating layer across your computer, academic work, daily productivity, and eventually algorithmic trading.
+Rika is aimed at students and brings transcripts, supplied course materials, and student interaction into a subject-organized workspace. The approved MVP provides live classroom listening through the Rika icon, contextual transcription validation, notes generated after stopping, and automatic memory storage. A full course workspace, quizzes, and uploaded recordings or videos are post-MVP capabilities.
 
-The target design includes:
+```mermaid
+flowchart TD
+    A[Live classroom audio and supplied course PDFs] --> B[Application gateway]
+    C[Student chat and study interface] --> B
+    B --> D[Workflow orchestrator]
+    D --> E[Transcription and contextual validation]
+    D --> F[Academic retrieval and study generation]
+    D --> G[Learning history and scheduling]
+    H[Relevant PDF passages and audio evidence] --> E
+    E --> I[Automatically applied corrections and unresolved spans]
+    I --> F
+    J[Student memory and course knowledge] --> D
+    D --> K[Validated tools and background jobs]
+    K --> L[Managed files and optional calendar integration]
+```
 
-- Local AI: Ollama, local speech recognition, local speech synthesis, and local data storage. No mandatory cloud AI.
-- Natural interaction: Wake words such as "Hey PT", voice conversations, an on-screen orb, subtitles, and text chat.
-- Persistent intelligence: PT remembers approved information, retrieves previous materials, and maintains context across sessions.
-- Central orchestrator: One main assistant delegates tasks to Academic, Personal, and Trading specialists.
-- Academic-first development: Lecture retrieval, studying, assessments, schedules, reminders, and PDF generation are the first substantial capabilities.
-- Trading later: OrbCatcher analytics, backtest analysis, risk monitoring, and eventually more advanced financial research.
-- Windows PC first: Raspberry Pi, mobile clients, and distributed deployments are future extensions.
+Organize course materials by year, teaching period, subject, lecture, and topic. Preserve original transcripts and source materials alongside corrected versions. Generated notes and quizzes retain evidence references.
 
-This is the target architecture, not a claim that every subsystem has already been implemented.
+The application assembles context, checks permissions, runs allowed operations, verifies results, and returns progress or artifacts. The document knowledge index, student memory, and learning history have distinct records and retrieval responsibilities.
 
-SYSTEM LEVEL — TOP TO BOTTOM
-
-User Interaction Layer
-
-Microphone · Wake word · Chat · Desktop overlay · Dashboard
-
-PT Core — Central Orchestrator
-
-Intent routing · Planning · Context · Delegation · Verification
-
-Academic
-
-Lectures, studying, research, documents
-
-Personal
-
-Schedules, tasks, desktop actions
-
-Trading
-
-Backtests, statistics, risk analysis
-
-Shared AI & Execution Services
-
-Ollama / Qwen · LangGraph · RAG · Tool registry · Permissions
-
-Persistence & Background Services
-
-SQLite · Vector index · Files · Memory · Scheduler · Job queue
-
-Operating System & External Data Boundaries
-
-Windows applications · Local file system · Optional calendar sync · Future MT5 read-only integration
-
-Security policy, permissions, validation, and audit logging apply across every layer.
-
-PT's AI proposes actions. Trusted application code enforces permissions and executes approved actions.
+The initial development environment is Windows. Other platforms and display integrations are tracked in [future implementations](../rika/future-platform-integrations-meeting-transcription-and-lecture-video-ingestion.md). Processing is local during development, with cloud services planned for deployment. Provider and account architecture details remain open.

@@ -1,37 +1,13 @@
-# Deployment architecture
+# Deployment proposals for the student workspace
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. This document describes planned behavior. Technical choices and implementation sequences marked as proposals require review.
 
-Initial deployment — One Windows computer
+Windows is the initial development environment inherited from Rika. A local prototype can run the application interface, Python backend, background worker, inference runtime, SQLite, and managed source files on one machine.
 
-Windows Host
+Rika targets students. Processing is local during development, with cloud services planned for deployment. The logical workflows remain consistent across environments. Cloud provider, account onboarding, synchronization, backup ownership, and per-student data isolation require technical design.
 
-PT Desktop UI
+macOS, iOS, and Meta display support are tracked in [future implementations](../rika/future-platform-integrations-meeting-transcription-and-lecture-video-ingestion.md). iOS must be independently usable without a running Windows computer. Cloud-backed processing can support this; on-device models and offline behavior require separate evaluation.
 
-FastAPI Backend
-
-Local Worker
-
-Ollama Server
-
-Audio Services
-
-SQLite + Indexes
-
-Separate logical services can run as local processes on the same machine.
-
-Authenticated connections (future)
-
-Mobile Client
-
-Remote chat and notifications
-
-Raspberry Pi
-
-Monitoring and read-only telemetry
-
-The Windows computer remains the primary execution host. The Raspberry Pi should not be responsible for running the full LLM unless its performance and resource availability justify it.
-
-Use local processes and normal Python packaging first. Containers, remote workers, message brokers, and distributed services become relevant only when there is evidence they solve an actual problem.
+Any remote deployment requires authenticated access and an explicit ownership boundary for recordings, documents, memories, and study records. Recovery must cover both structured data and the source files its records reference.

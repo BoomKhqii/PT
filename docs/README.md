@@ -1,56 +1,54 @@
-# PT documentation
+# Rika documentation
 
-This is the organized reference for **Project PT — Complete System Architecture, version 3.0 (November 2026)**, supplied by the project owner. It describes the target system, not completed implementation.
+Rika is planned as a student workspace for lecture capture, contextual transcript validation, course materials, study activities, academic memory, and scheduling.
 
-PT is a Windows-first, locally hosted personal AI assistant. Build a modular Python monolith, prioritize academic workflows, and keep tool permissions under trusted application code.
+## Product direction
 
-## Start here
-
-1. [Vision and system overview](architecture/overview.md)
-2. [Architecture decisions](decisions/README.md)
-3. [Development roadmap](development/roadmap.md)
-4. [Academic study-guide workflow](workflows/academic-study-guide.md)
+- [Student workspace documentation](rika/README.md)
+- [Student scope, learning workflows, and academic organization](rika/student-workspace-scope-learning-workflows-and-academic-organization.md)
+- [Context-aware transcript validation and correction](rika/context-aware-lecture-transcript-validation-and-correction-architecture.md)
+- [Future platforms, displays, meetings, and lecture-video ingestion](rika/future-platform-integrations-meeting-transcription-and-lecture-video-ingestion.md)
 
 ## Architecture
 
-- [Technology stack](architecture/technology-stack.md)
-- [Core orchestrator](architecture/orchestrator.md)
-- [Tool execution and permissions](architecture/tool-execution.md)
+- [System overview](architecture/overview.md)
+- [Technology candidates](architecture/technology-stack.md)
+- [Workflow orchestration](architecture/orchestrator.md)
+- [Tool execution](architecture/tool-execution.md)
 - [Security and privacy](architecture/security.md)
+- [Proposed decisions and open questions](decisions/README.md)
 
-## Specialist agents
+## Academic capabilities
 
-- [Agent organization](agents/README.md)
-- [Academic Agent](agents/academic.md)
-- [Personal Agent](agents/personal.md)
-- [Trading Agent](agents/trading.md)
+- [Workflow organization](agents/README.md)
+- [Academic workflows](agents/academic.md)
+- [Revision-guide workflow](workflows/academic-study-guide.md)
 
-## Interfaces
+## Data and interfaces
 
-- [Voice, desktop orb, chat, and dashboard](interfaces/voice-and-desktop.md)
-- [API contracts, events, and background jobs](interfaces/api-and-events.md)
+- [Memory](data/memory.md)
+- [Document retrieval](data/knowledge-and-rag.md)
+- [Storage](data/storage.md)
+- [Lecture capture and desktop interface](interfaces/voice-and-desktop.md)
+- [API and progress events](interfaces/api-and-events.md)
 
-## Data and intelligence
+## Operations and development
 
-- [Memory lifecycle](data/memory.md)
-- [Document ingestion and RAG](data/knowledge-and-rag.md)
-- [Database and file storage](data/storage.md)
-
-## Operations
-
-- [Scheduling and proactive tasks](operations/scheduling.md)
-- [Reliability and observability](operations/reliability.md)
+- [Scheduling](operations/scheduling.md)
+- [Reliability](operations/reliability.md)
 - [Deployment](operations/deployment.md)
-
-## Development
-
-- [Proposed repository structure](development/repository-structure.md)
-- [Phased roadmap](development/roadmap.md)
-- [Evaluation and acceptance targets](development/evaluation.md)
+- [Approved MVP phases](development/roadmap.md)
+- [Post-MVP stages for quality, course organization, study tools, and platform expansion](development/post-mvp-note-quality-course-workspace-study-tools-and-platform-expansion.md)
+- [Evaluation](development/evaluation.md)
+- [Repository layout proposal](development/repository-structure.md)
 - [Engineering goals](development/engineering-goals.md)
 
-## Source and maintenance
+## Current planning boundaries
 
-The supplied specification was divided by responsibility. Pasted browser styling and favicon artifacts were removed; readable workflow diagrams were reconstructed where possible. The roadmap was converted into a table. No external technology validation was performed as part of this documentation change; provisional choices remain provisional.
+Rika targets students. Development uses local processing, with cloud services planned for deployment. Reference content comes from supplied course materials. Supported transcript corrections and memory saves are automatic. The approved MVP uses icon-controlled classroom listening, transcript validation, notes after stopping, and memory storage. Course-workspace expansion, study tools, recording/video uploads, and meetings with gap analysis follow later. Deadline detection and calendar sync remain undecided. See [confirmed decisions](decisions/README.md).
 
-Keep each subsystem's requirements in its own document. Record changes to architectural choices in `decisions/`, and update this index when adding a topic. The repository tree in the development guide is a proposed layout, not a description of today's checkout.
+## Scope and status
+
+The December planning sketches and subsequent clarifications define the current product direction. Earlier Rika architecture informs shared infrastructure. The documentation now focuses on student workflows. Proposed platforms and expansions are collected in the future-implementations document.
+
+This documentation update does not establish implementation completion. Milestone order and inherited technology candidates are proposals for review.

@@ -1,32 +1,30 @@
-# Technology stack
+# Technology candidates and selection status
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. This document describes planned behavior. Technical choices and implementation sequences marked as proposals require review.
 
-The table lists the proposed technologies and their responsibilities.
+These technologies come from the earlier Rika plan. Their suitability for Rika's revised scope remains to be evaluated.
 
-| Layer               | Technology                         | Responsibility                    |
-| ------------------- | ---------------------------------- | --------------------------------- |
-| Core language       | Python 3.11+                       | Backend logic, agents, processing |
-| API                 | FastAPI                            | Local application interface       |
-| Orchestration       | LangGraph                          | Multi-step agent workflows        |
-| Local LLM runtime   | Ollama                             | Local model serving               |
-| Main LLM            | Qwen, benchmarked locally          | Reasoning and tool selection      |
-| Speech recognition  | whisper.cpp                        | Speech-to-text                    |
-| Wake-word detection | Porcupine or openWakeWord          | Local activation                  |
-| Speech synthesis    | Piper                              | Text-to-speech                    |
-| Desktop overlay     | PySide6 / Qt initially             | Orb, subtitles, indicators        |
-| Web dashboard       | React + TypeScript                 | Management and monitoring UI      |
-| Main database       | SQLite                             | Structured persistent information |
-| Text search         | SQLite FTS5                        | Keyword and phrase retrieval      |
-| Semantic search     | FAISS or equivalent                | Embedding similarity search       |
-| Document processing | PyMuPDF, python-docx, ReportLab    | Academic documents and PDFs       |
-| Scheduler           | APScheduler                        | Local recurring tasks             |
-| Integrations        | Provider adapters                  | Calendar, Drive, future trading   |
-| Testing             | pytest + integration tests         | Quality and correctness           |
-| Packaging           | Python tooling + Windows installer | Deployment                        |
+| Area | Candidate | Planned role |
+| --- | --- | --- |
+| Backend | Python 3.11+ | Ingestion, orchestration, tools, and processing |
+| API | FastAPI | File import, study requests, and progress events |
+| Workflow engine | LangGraph | Stateful multi-step processing and review checkpoints |
+| Local inference | Ollama with a benchmarked Qwen model | Context validation, grounded answers, and study generation |
+| Speech recognition | Whisper through whisper.cpp | Timestamped lecture transcription |
+| Desktop | PySide6 / Qt | Capture, uploads, transcript review, and study interaction |
+| Dashboard | React + TypeScript | Subject navigation, documents, memory, and progress |
+| Structured storage | SQLite | Academic records, memory, jobs, and review history |
+| Keyword retrieval | SQLite FTS5 | Search transcript and document text |
+| Semantic retrieval | FAISS or equivalent | Retrieve related passages using embeddings |
+| Document processing | PyMuPDF, python-docx, ReportLab | Extraction and document export |
+| Scheduling | APScheduler | Persistent academic reminders |
+| Integrations | Provider adapters | Calendar synchronization and student-supplied course files |
+| Testing | pytest and integration tests | Workflow, retrieval, correction, and recovery checks |
 
-The model choice remains provisional: `qwen3.5:4b` was the earlier candidate. Before committing to it, verify the model's actual availability, license, hardware requirements, reasoning quality, and tool-calling performance.
+The earlier model candidate was `qwen3.5:4b`. Model size, context requirements, multilingual support, latency, and validation quality need benchmarks. Embedding, reranking, OCR, and video-processing components remain unselected.
 
-The initial implementation uses a modular Python monolith. Distributed deployment is deferred.
+Local development and cloud deployment are the confirmed processing direction. The same logical workflows will use environment-specific providers. Cloud infrastructure and independently usable iOS still require platform design.
+
+Wake-word detection and speech synthesis are optional interaction extensions. They have no milestone dependency in the revised student workflow.

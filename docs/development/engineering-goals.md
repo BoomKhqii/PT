@@ -1,27 +1,15 @@
-# Engineering goals
+# Student-workspace engineering goals
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. This document describes planned behavior. Technical choices and implementation sequences marked as proposals require review.
 
-The engineering goals cover workflow execution, retrieval, reliability, memory, and evaluation.
+- Preserve lecture meaning through traceable transcription and contextual correction.
+- Ground answers and study resources in identifiable course sources.
+- Organize materials and learning records by subject and teaching period.
+- Save study attempts and source-linked feedback for recall. Meeting gap analysis belongs to future work.
+- Persist workflow state and recover interrupted processing.
+- Support user review, correction, export, and deletion of retained data.
+- Measure false corrections, retrieval accuracy, study-resource consistency, and processing latency.
 
-Agent orchestration
-
-Stateful multi-step workflows, delegation, typed tools, recovery, and human approval.
-
-Knowledge engineering
-
-Hybrid retrieval, provenance, versioning, grounded generation, and retrieval benchmarks.
-
-Software reliability
-
-Tested tool boundaries, persistent jobs, error recovery, structured logging, and reproducible builds.
-
-Persistent intelligence
-
-Reviewable long-term memory, temporal correctness, contextual recall, and user-controlled retention.
-
-Quantitative evaluation
-
-Measured accuracy, latency, failure rates, retrieval quality, and eventually trading analytics.
+See [evaluation](evaluation.md) for proposed checks.

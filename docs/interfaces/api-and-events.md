@@ -2,9 +2,9 @@
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. These are planned capabilities; inherited technology choices remain proposals.
 
-FastAPI acts as PT's local backend interface.
+FastAPI acts as Rika's local backend interface.
 
 It serves the Windows UI, the web dashboard, and later authenticated device clients.
 
@@ -18,6 +18,10 @@ GET    /api/v1/chat/sessions/{id}
 
 Knowledge
 POST   /api/v1/documents/import
+POST   /api/v1/lectures
+POST   /api/v1/lectures/{id}/audio
+GET    /api/v1/lectures/{id}/transcript
+POST   /api/v1/transcript-corrections/{id}/review
 GET    /api/v1/documents
 POST   /api/v1/knowledge/search
 
@@ -46,7 +50,7 @@ Events
 WS     /api/v1/events
 ```
 
-These are proposed contracts, not existing PT endpoints.
+These are proposed contracts, not existing Rika endpoints.
 
 For real-time feedback, the backend publishes events such as:
 
@@ -67,8 +71,8 @@ The desktop overlay and dashboard receive the same event. They present it differ
 
 Long-running tasks should not occupy an HTTP request for several minutes.
 
-A background worker processes operations such as document extraction, embedding generation, PDF creation, and large backtest analysis.
+A background worker processes operations such as document extraction, embedding generation, PDF creation, and transcript validation.
 
 The initial design uses a durable SQLite-backed job table and a dedicated worker process.
 
-Each job needs retries, cancellation, status tracking, timeouts, and idempotency—so restarting PT does not accidentally execute the same action twice.
+Each job needs retries, cancellation, status tracking, timeouts, and idempotency—so restarting Rika does not accidentally execute the same action twice.

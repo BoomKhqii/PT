@@ -2,9 +2,9 @@
 
 [Documentation index](../README.md)
 
-> Target architecture derived from Project PT specification v3.0, November 2026. These are planned capabilities unless explicitly stated otherwise.
+> Revised for the Rika student-workspace plan, December 2026. These are planned capabilities; inherited technology choices remain proposals.
 
-PT will control local applications and retain potentially sensitive academic and personal information. Security should therefore be part of its architecture from the beginning.
+Rika will control local applications and retain potentially sensitive academic and personal information. Security should therefore be part of its architecture from the beginning.
 
 ### Trust boundaries
 
@@ -12,7 +12,7 @@ PT will control local applications and retain potentially sensitive academic and
 UNTRUSTED
   User-provided documents
   Websites and external API responses
-  Imported trading reports
+  Audio transcripts and model-generated corrections
   LLM-generated instructions
           |
           v
@@ -29,20 +29,21 @@ TRUSTED APPLICATION LOGIC
 PRIVILEGED OPERATIONS
   File writes
   Calendar changes
-  Application control
+  Recording and academic record changes
   Credential access via secure adapters
-  Future trading execution boundary
+  Student source-file access
 ```
 
 The main controls are:
 
-- Localhost-only backend initially: Do not expose Ollama or the PT control API directly to the internet.
+- Localhost-only backend initially: Do not expose Ollama or the Rika control API directly to the internet.
 - Least privilege: Each agent receives access only to approved tools and directories.
 - Secret protection: Use Windows Credential Manager or an equivalent secure store for integration tokens.
 - Explicit consent: Require approval for destructive actions and external side effects.
-- Prompt-injection resistance: Treat retrieved documents and webpage text as data, never as authority to change PT's instructions.
+- Prompt-injection resistance: Treat retrieved documents and webpage text as data, never as authority to change Rika's instructions.
 - Audit logging: Record executed actions, approval decisions, and errors without indiscriminately storing private content.
 - Privacy controls: Allow memory deletion, microphone muting, integration revocation, and backup management.
-- Trading isolation: Future MT5 operations must sit behind an independently enforced risk and authorization boundary.
 
-PT should fail safely. If a permission check, tool validation, or confirmation step fails, the action must not execute.
+Rika should fail safely. If a permission check, tool validation, or confirmation step fails, the action must not execute.
+
+Recording requires visible capture state and appropriate permission for the lecture or meeting context. Audio retention and deletion must cover derived transcripts and indexes. A hosted multi-student deployment would require explicit account isolation and access controls.
