@@ -40,6 +40,17 @@ Show capture status and obtain appropriate recording permission. Candidate actio
 
 Proposed acceptance covers intelligible multi-speaker audio, interruptions, capture failure, automatically applied supported corrections, source-linked meeting notes, and traceable meeting-gap findings. Meeting notes can reference participant-provided materials; expanding content retrieval beyond student-supplied course materials requires a separate scope decision.
 
+### Abrupt meeting-end detection (Free plan)
+
+If recording stops unexpectedly during an Idle meeting, Rika should show which meeting was interrupted and when the last transcript entry was saved. Offer two choices, including after a restart if Rika closed during capture.
+
+- **Resume recording** continues in the same meeting folder and marks the gap in the timeline so the user can see which part is missing.
+- **Finish and extract** ends the meeting at the last complete saved entry and processes the remaining transcript once.
+
+An intentional mute pauses the meeting. Switching away from Idle or quitting normally ends it. These actions should bypass the interruption prompt.
+
+The [Idle recovery work in #1](https://github.com/BoomKhqii/PT/issues/1) preserves saved speech after an interruption. This future Free plan feature adds the choice to resume or finish before Rika finalizes the interrupted meeting. Detection signals and timing remain open for testing.
+
 ## Drop-file lecture-video ingestion
 
 Allow a student to drop a full lecture video into a subject workspace. Rika processes the complete recording and generates a navigable transcript, notes, and study resources with timestamps.

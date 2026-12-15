@@ -33,4 +33,6 @@ Deadline detection and calendar sync remain undecided.
 
 ## Post-MVP suggestions
 
+**Free plan — [Abrupt meeting-end detection](../rika/future-platform-integrations-meeting-transcription-and-lecture-video-ingestion.md#abrupt-meeting-end-detection-free-plan).** When recording stops unexpectedly, let the user resume the same meeting or finish and extract the saved transcript.
+
 The six proposed stages are note quality and recall improvements, a course workspace, study tools, recorded-lecture ingestion, cloud deployment, and independent iOS access. See [post-MVP stages](post-mvp-note-quality-course-workspace-study-tools-and-platform-expansion.md) and [future implementation details](../rika/future-platform-integrations-meeting-transcription-and-lecture-video-ingestion.md).
