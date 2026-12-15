@@ -12,6 +12,7 @@ from threading import Event, Thread
 from unittest.mock import MagicMock, Mock, patch
 
 from apps.desktop import idle_behaviour as idle
+from apps.desktop.idle_contract import normalize_result
 
 
 class AgentSwitchTests(unittest.TestCase):
@@ -199,11 +200,12 @@ class AgentSwitchTests(unittest.TestCase):
         self.app.extract_meeting = idle.extract_meeting
         entered, release = Event(), Event()
 
-        def slow_request(message, thread_id):
+        def slow_request(message, thread_id, meeting_id, recording, attempt):
             entered.set()
             if not release.wait(timeout=5):
                 raise TimeoutError("Test did not release the model")
-            return {"session": {}, "status": "updated", "updates": [], "session_observations": {}}
+            return normalize_result({"session": {"session_type": "meeting", "title": None,
+                                                  "summary": None}, "updates": []}, [])
 
         self.app.idle_extraction_request = Mock(side_effect=slow_request)
 
@@ -238,12 +240,29 @@ class AgentSwitchTests(unittest.TestCase):
                 capture.finished.put(None)
                 worker.join(timeout=5)
             self.assertFalse(worker.is_alive())
-            self.app.idle_extraction_request.assert_called_once_with(transcript, f"idle:{folder.name}")
             details = json.loads((folder / "details.json").read_text(encoding="utf-8"))
+            self.app.idle_extraction_request.assert_called_once_with(
+                transcript, f"idle:{folder.name}", folder.name, details["recording"], 1)
             self.assertEqual(details["meeting_id"], folder.name)
 
         self.scenario = scenario
         self.app.main()
+
+    def test_idle_http_metadata_and_sanitized_diagnostics(self):
+        self.app.ExtractionError = idle.ExtractionError
+        response = self.app.requests.post.return_value
+        response.ok = False
+        response.status_code = 502
+        response.text = "Private transcript in HTTP body"
+        response.json.return_value = {"detail": {"idle_error": "Invalid updates.0 (Incomplete conflict)"}}
+        recording = {"status": "interrupted", "started_at": "2026-12-16T09:00:00+11:00", "ended_at": None}
+        with self.assertRaisesRegex(idle.ExtractionError, "Incomplete conflict") as caught:
+            self.app.idle_extraction_request("Text", "idle:m1", "m1", recording, 2)
+        self.assertNotIn("Private transcript", str(caught.exception))
+        request = self.app.requests.post.call_args.kwargs["json"]
+        self.assertEqual(request["recording"], recording)
+        self.assertEqual(request["meeting_id"], "m1")
+        self.assertEqual(request["extraction_attempt"], 2)
 
     def test_cutoff_ignores_old_meeting_and_does_not_override_manual_switch(self):
         def scenario():

@@ -1,12 +1,26 @@
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from queue import SimpleQueue
 from uuid import uuid4
 
+if __package__:
+    from .idle_contract import ExtractionError, Recording, parse_result, source_lines, verify_result
+else:
+    from idle_contract import ExtractionError, Recording, parse_result, source_lines, verify_result
 
+MAX_ATTEMPTS = 3
 TRANSCRIPT_DIR = Path(__file__).resolve().parents[2] / "transcript"
 MEETING_TOKEN_LIMIT = 11_000
+logger = logging.getLogger(__name__)
+
+
+def attempts_used(session):
+    count = session.get("extraction_attempts", 0)
+    if type(count) is not int or count < 0:
+        raise ExtractionError("Invalid extraction attempt counter")
+    return count
 
 
 def write_json_atomic(path, data):
@@ -47,10 +61,11 @@ class MeetingCapture:
                     write_json_atomic(path, session)
                 # Leave pre-cutoff output alone instead of replaying older meetings.
                 old_details = TRANSCRIPT_DIR / f"{path.parent.name}_details.txt"
-                if session["status"] in ("completed", "interrupted") and not old_details.exists():
+                if (session["status"] in ("completed", "interrupted") and not old_details.exists()
+                        and attempts_used(session) < MAX_ATTEMPTS):
                     self.finished.put(path.parent)
             except (OSError, ValueError, KeyError) as error:
-                print(f"Could not recover {path}: {error}")
+                _log_storage_error(path.parent, error)
 
     def _start_meeting(self, now):
         prefix = f"{now:%d-%m-%Y}_meeting-"
@@ -121,10 +136,12 @@ def start_reader(capture, tokenizer=None):
             capture.limit_events.put((folder, None))
 
 
-def valid_idle_result(result):
-    """Apply the /chat response contract to both new and recovered details."""
+def _existing_unversioned_result(result, folder):
+    """Only files already saved by earlier desktops use the original type checks."""
     return (
         isinstance(result, dict)
+        and "schema_version" not in result
+        and result.get("meeting_id") == folder.name
         and isinstance(result.get("session"), dict)
         and isinstance(result.get("status"), str)
         and isinstance(result.get("updates"), list)
@@ -133,25 +150,104 @@ def valid_idle_result(result):
     )
 
 
-def extract_meeting(folder, request):
-    """A closed folder is the unit of extraction, including on restart."""
-    destination = folder / "details.json"
-    if destination.exists():
-        try:
-            result = json.loads(destination.read_text(encoding="utf-8"))
-        except ValueError:
-            result = None
-        if valid_idle_result(result) and result.get("meeting_id") == folder.name:
-            return
-        # Keep damaged or mismatched output available for inspection.
-        destination.rename(folder / f"details.invalid-{uuid4().hex}.json")
+def valid_idle_result(result, folder, recording, lines):
+    if not isinstance(result, dict):
+        return False
+    payload = result.copy()
+    version = payload.pop("schema_version", None)
+    if (type(version) is not int or version != 2 or payload.pop("meeting_id", None) != folder.name
+            or payload.pop("recording", None) != recording):
+        return False
+    try:
+        verify_result(payload, lines)
+    except ExtractionError:
+        return False
+    return True
 
+
+def _prepare_meeting(folder, session):
+    destination = folder / "details.json"
+    try:
+        existing = parse_result(destination.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        has_output = False
+    except ValueError:
+        has_output, existing = True, None
+    else:
+        has_output = True
+        if _existing_unversioned_result(existing, folder):
+            return
+
+    recording = Recording.model_validate({k: session[k] for k in Recording.model_fields}).model_dump()
     transcript = (folder / "transcript.txt").read_text(encoding="utf-8")
     if not transcript.strip():
-        return
+        raise ExtractionError("Empty transcript")
     if not transcript.endswith("\n"):
-        raise ValueError("Incomplete final transcript record.")
-    result = request(transcript, f"idle:{folder.name}")
-    if not valid_idle_result(result):
-        raise ValueError("Invalid Idle extraction result.")
-    write_json_atomic(destination, {**result, "meeting_id": folder.name})
+        raise ExtractionError("Incomplete final transcript record")
+    lines = source_lines(transcript)
+    if has_output:
+        if valid_idle_result(existing, folder, recording, lines):
+            return
+        destination.rename(folder / f"details.invalid-{uuid4().hex}.json")
+
+    return transcript, recording, lines
+
+
+def _log_error(folder, diagnostic):
+    message = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {folder.name} {diagnostic}"
+    logger.error(message)
+    try:
+        with (folder / "extraction.log").open("a", encoding="utf-8") as log:
+            log.write(message + "\n")
+    except OSError:
+        logger.error("Could not write extraction log for %s", folder.name)
+
+
+def _log_storage_error(folder, error):
+    _log_error(folder, f"Cannot read or persist session ({type(error).__name__}), "
+                       "no request sent for this attempt. Check storage before restarting.")
+
+
+def extract_meeting(folder, request):
+    """One worker owns closed folders. Reserve each attempt before inference, even across Quit."""
+    path = folder / "session.json"
+    try:
+        session = MeetingCapture._read_session(path)
+        used = attempts_used(session)
+    except (OSError, ValueError) as error:
+        _log_storage_error(folder, error)
+        return
+    destination = folder / "details.json"
+    result = None
+    for attempt in range(used + 1, MAX_ATTEMPTS + 1):
+        preparation_error = None
+        try:
+            if result is None:
+                prepared = _prepare_meeting(folder, session)
+                if prepared is None:
+                    return
+                transcript, recording, lines = prepared
+        except (OSError, ValueError, KeyError) as error:
+            preparation_error = error
+
+        session["extraction_attempts"] = attempt
+        try:
+            write_json_atomic(path, session)
+        except OSError as error:
+            _log_storage_error(folder, error)
+            return
+
+        try:
+            if preparation_error:
+                raise preparation_error
+            if result is None:
+                payload = request(transcript, f"idle:{folder.name}", folder.name, recording, attempt)
+                verify_result(payload, lines)
+                result = {**payload, "meeting_id": folder.name, "recording": recording, "schema_version": 2}
+            # A failed replacement can retry the same verified answer without another model call.
+            write_json_atomic(destination, result)
+            return
+        except Exception as error:
+            reason = str(error) if isinstance(error, ExtractionError) else type(error).__name__
+            action = "retrying immediately" if attempt < MAX_ATTEMPTS else "stopped"
+            _log_error(folder, f"attempt {attempt}/{MAX_ATTEMPTS} failed ({reason}), {action}")

@@ -11,7 +11,7 @@ This folder records the revised student-focused direction described in the Decem
 
 - [Student workspace scope, learning workflows, and academic organization](student-workspace-scope-learning-workflows-and-academic-organization.md)
 - [Context-aware lecture transcript validation and correction architecture](context-aware-lecture-transcript-validation-and-correction-architecture.md)
-- [Stage 4 proposal for whole-meeting extraction](stage-4-whole-meeting-extraction.md)
+- [Stage 4 whole-meeting extraction, retries and verification](stage-4-whole-meeting-extraction.md)
 
 The student scope comes from the supplied sketches. The validation architecture incorporates the user's clarification that Rika checks transcription plausibility against lecture context and PDFs. Implementation details identified as proposals remain subject to review.
 

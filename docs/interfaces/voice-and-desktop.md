@@ -64,12 +64,16 @@ for the full transcript, prompt and response.
 - Each request uses `idle:<meeting_id>`. The server runs passive extraction on
   `idle_graph` without adding those messages to General's checkpoint. Ollama can
   still delay replies when both agents use the same local model.
-- The worker checks the four required result fields and publishes
-  `<meeting_id>/details.json` by atomic replacement. The local meeting ID wins.
-  The backend rejects responses reporting incomplete generation or a length cutoff.
-- Restart skips valid results and retries unfinished meetings. Invalid output is
-  preserved as `details.invalid-<id>.json` before retry. A damaged transcript or
-  incomplete final line stops extraction for that meeting and logs the error.
+- [Stage 4](../rika/stage-4-whole-meeting-extraction.md) sends recording metadata
+  and numbered lines. The server checks evidence and derives observation indexes.
+  The desktop verifies the result again and atomically publishes one version 2
+  `<meeting_id>/details.json`. The local meeting ID and recording times win.
+- The desktop reserves each attempt in `session.json` before inference. Two
+  immediate retries are available after the initial failure. The limit survives
+  Quit and restart. Check the console or the meeting's `extraction.log` for
+  failures. If the counter cannot be saved, the worker stops before requesting
+  inference. Valid files are skipped. Damaged results are kept as
+  `details.invalid-<id>.json` before retry. The source transcript stays intact.
 - Old daily transcripts, checkpoints and pending batch files are left untouched.
   Recovery skips folders with an existing `<meeting_id>_details.txt` sidecar to
   avoid replaying older output. There is no migration of partial legacy results.

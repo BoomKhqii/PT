@@ -5,6 +5,8 @@ from Agents.academic import SYSTEM_PROMPT as ACADEMIC_PROMPT
 from Agents.personal import SYSTEM_PROMPT as PERSONAL_PROMPT
 from Agents.general import SYSTEM_PROMPT as GENERAL_PROMPT
 from Agents.idle import SYSTEM_PROMPT as IDLE_PROMPT
+from apps.desktop.idle_contract import ModelResult, ExtractionError
+from functools import lru_cache
 
 from concurrent.futures import ThreadPoolExecutor # For running the trigger in a separate thread
 
@@ -174,6 +176,24 @@ def main():
 
 SILENCE = "<SILENT>"
 
+IDLE_CONTEXT = 20_480
+IDLE_OUTPUT = 6_144
+
+
+@lru_cache(maxsize=1)
+def idle_tokenizer():
+    from transformers import AutoTokenizer
+    return AutoTokenizer.from_pretrained("Qwen/Qwen3.5-4B", local_files_only=True)
+
+
+def idle_prompt_size(messages):
+    tokenizer = idle_tokenizer()
+    rendered = tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+    )
+    return len(tokenizer.encode(rendered, add_special_tokens=False))
+
+
 def ask_pt(
     message,
     history,
@@ -184,30 +204,29 @@ def ask_pt(
 ):
 
     if agent == "idle":
+        messages = [
+            {"role": "system", "content": AGENTS["idle"]},
+            {"role": "user", "content": message},
+        ]
+        prompt_size = idle_prompt_size(messages)
+        if prompt_size + IDLE_OUTPUT > IDLE_CONTEXT:
+            raise ExtractionError("Whole meeting exceeds the configured input budget")
         response = requests.post(
             "http://localhost:11434/api/chat",
             json={
                 "model": MODEL,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": AGENTS["idle"],
-                    },
-                    {
-                        "role": "user",
-                        "content": message,
-                    },
-                ],
-                "format": "json",
+                "messages": messages,
+                "format": ModelResult.model_json_schema(),
+                "options": {"num_ctx": IDLE_CONTEXT, "num_predict": IDLE_OUTPUT, "temperature": 0},
                 "think": False,
                 "stream": False,
             },
-            timeout=120,
+            timeout=(5, 600),
         )
 
         response.raise_for_status()
         data = response.json()
-        reply = data["message"]
+        reply = data.get("message")
 
         print(
             "Idle model result:",
@@ -217,15 +236,22 @@ def ask_pt(
         )
 
         if data.get("done") is False or data.get("done_reason") == "length":
-            raise ValueError("Idle extraction was truncated.")
+            raise ExtractionError("Idle extraction was truncated.")
+
+        # Ollama and the local chat template can differ by a few wrapper tokens.
+        count = data.get("prompt_eval_count")
+        if type(count) is not int or count < prompt_size - 32 or count + IDLE_OUTPUT > IDLE_CONTEXT:
+            raise ExtractionError("Could not verify full Idle input token count")
+        if not isinstance(reply, dict):
+            raise ExtractionError("Idle extraction returned no message.")
 
         if reply.get("tool_calls"):
-            raise ValueError("Idle extraction returned unexpected tool calls.")
+            raise ExtractionError("Idle extraction returned unexpected tool calls.")
 
         content = reply.get("content")
 
         if not isinstance(content, str) or not content.strip():
-            raise ValueError("Idle extraction returned empty content.")
+            raise ExtractionError("Idle extraction returned empty content.")
 
         return AIMessage(content=content)
 

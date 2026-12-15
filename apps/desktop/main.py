@@ -20,7 +20,7 @@ from piper import PiperVoice  # Loads the local text-to-speech voice model.
 
 from uuid import uuid4
 
-from idle_behaviour import MeetingCapture, extract_meeting, start_reader
+from idle_behaviour import ExtractionError, MeetingCapture, extract_meeting, start_reader
 
 if __package__:
     from .pt_speech import speak
@@ -44,7 +44,7 @@ THEMES = {
               "hover": "#d2d9e0"},
 }
 
-def idle_extraction_request(message, thread_id):
+def idle_extraction_request(message, thread_id, meeting_id, recording, attempt):
     result = requests.post(
         "http://127.0.0.1:8000/chat",
         json={
@@ -52,22 +52,30 @@ def idle_extraction_request(message, thread_id):
             "agent": "idle",
             "desktop_context": "unknown",
             "listening": True,
-            "thread_id": thread_id
+            "thread_id": thread_id,
+            "meeting_id": meeting_id,
+            "recording": recording,
+            "extraction_attempt": attempt,
         },
-        timeout=300,
+        timeout=(5, 660),
     )
 
     if not result.ok:
-        raise RuntimeError(
-            f"Idle server returned {result.status_code}: "
-            f"{result.text[:500]}"
-        )
+        reason = f"HTTP {result.status_code}"
+        if result.status_code == 502:
+            try:
+                diagnostic = result.json()["detail"]["idle_error"]
+                if isinstance(diagnostic, str) and re.fullmatch(r"[\w .,()?/-]{1,160}", diagnostic):
+                    reason += f" ({diagnostic})"
+            except (KeyError, TypeError, ValueError):
+                pass
+        raise ExtractionError(reason)
 
     payload = result.json()
     extracted = payload.get("idle") if isinstance(payload, dict) else None
 
     if not isinstance(extracted, dict):
-        raise ValueError("Server response is missing idle results.")
+        raise ExtractionError("Server response is missing idle results.")
 
     return extracted
 
@@ -738,7 +746,7 @@ def main():
             try:
                 extract_meeting(folder, idle_extraction_request)
             except Exception as error:
-                print(f"Extraction failed; retained {folder}: {error}")
+                print(f"Extraction stopped for {folder.name} ({type(error).__name__})")
 
     threading.Thread(
         target=extraction_worker,

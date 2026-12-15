@@ -3,7 +3,7 @@ from typing import Literal
 from time import perf_counter
 
 from fastapi import FastAPI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Reuse PT's existing inference/memory logic from main.py.
 from main import builder
@@ -15,9 +15,9 @@ from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor # For running the trigger in a separate thread
 
-from Agents.idle import SYSTEM_PROMPT as idle_extraction_prompt
-
-import json
+from apps.desktop.idle_contract import (
+    ExtractionError, Recording, build_idle_input, normalize_result, parse_result, source_lines,
+)
 from fastapi import FastAPI, HTTPException
 
 from langchain_core.messages import AIMessage
@@ -39,36 +39,9 @@ app = FastAPI(lifespan=lifespan)
 # Keep passive extraction separate from conversation history.
 idle_graph = builder.compile()
 
-def validate_idle_result(content):
-    try:
-        extracted = json.loads(content)
-    except json.JSONDecodeError as error:
-        raise ValueError(
-            f"Invalid idle JSON at line {error.lineno}, "
-            f"column {error.colno}: {error.msg}"
-        ) from error
+def validate_idle_result(content, lines):
+    return normalize_result(parse_result(content), lines)
 
-    if not isinstance(extracted, dict):
-        raise ValueError("Idle output must be a JSON object.")
-
-    expected_types = {
-        "session": dict,
-        "status": str,
-        "updates": list,
-        "session_observations": dict,
-    }
-
-    for field, expected_type in expected_types.items():
-        if not isinstance(extracted.get(field), expected_type):
-            raise ValueError(
-                f"Idle field '{field}' must be "
-                f"{expected_type.__name__}."
-            )
-
-    if not all(isinstance(update, dict) for update in extracted["updates"]):
-        raise ValueError("Each idle update must be a JSON object.")
-
-    return extracted
 
 class ChatRequest(BaseModel):
     # Validate incoming JSON and restrict agent names before calling PT.
@@ -87,6 +60,9 @@ class ChatRequest(BaseModel):
     agent: Literal["general", "personal", "academic", "trading", "idle"] = "general"
     
     thread_id: str
+    meeting_id: str | None = None
+    recording: Recording | None = None
+    extraction_attempt: int = Field(default=1, ge=1, le=3, strict=True)
 
 @app.post("/chat")
 # Register chat() as the handler for HTTP POST requests to /chat.
@@ -137,6 +113,11 @@ def chat(request: ChatRequest):
             return response
 
         if request.agent == "idle":
+            lines = source_lines(request.message)
+            recording = request.recording.model_dump() if request.recording else None
+            state["messages"][0]["content"] = build_idle_input(
+                lines, request.meeting_id, recording, request.extraction_attempt
+            )
             idle_job = worker.submit(
                 idle_graph.invoke,
                 state,
@@ -146,15 +127,12 @@ def chat(request: ChatRequest):
             try:
                 result_idle = idle_job.result()
                 idle_content = result_idle["messages"][-1].content
-                extracted = validate_idle_result(idle_content)
+                extracted = validate_idle_result(idle_content, lines)
 
-            except ValueError as error:
-                print(f"Idle extraction rejected: {error}")
-
-                raise HTTPException(
-                    status_code=502,
-                    detail=str(error),
-                ) from error
+            except Exception as error:
+                reason = str(error) if isinstance(error, ExtractionError) else type(error).__name__
+                print(f"Idle extraction rejected: {reason}")
+                raise HTTPException(status_code=502, detail={"idle_error": reason}) from None
 
             return {"idle": extracted}
 
