@@ -51,7 +51,7 @@ THEMES = {
               "hover": "#d2d9e0"},
 }
 
-def orb():
+def orb(request_agent_change):
     # The borderless orb and chat are separate windows positioned together.
     orb = state.orb
     orb.title("PT Orb")
@@ -155,6 +155,9 @@ def orb():
 
     selected_agent = tk.StringVar(master=orb, value="general")
     agent_label = tk.StringVar(master=orb, value="General  ▾")
+    selected_agent.trace_add(
+        "write", lambda *_: agent_label.set(f"{selected_agent.get().title()}  ▾")
+    )
     # Keep the API identifier separate from its human-readable button label.
     agent_shell = rounded_surface(110, 32, (6, 0))
     agent_button = tk.Button(
@@ -214,11 +217,10 @@ def orb():
         picker.withdraw()
 
     def choose_agent(index):
-        """Use the highlighted specialist for subsequent messages."""
-        selected_agent.set(agents[index])
-        agent_label.set(f"{agents[index].title()}  ▾")
+        """Let the desktop finish outgoing speech before updating the selection."""
         dismiss_picker()
         draft.focus_set()
+        request_agent_change(agents[index])
 
     def highlight(index):
         nonlocal highlighted

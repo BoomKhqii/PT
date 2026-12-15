@@ -18,16 +18,11 @@ from pathlib import Path
 from piper import PiperVoice  # Loads the local text-to-speech voice model.
 # Package execution and direct script execution need different import paths.
 
-from datetime import date, datetime
-import os
-
 import json
-
-import tiktoken
 
 from uuid import uuid4
 
-from idle_behaviour import start_reader
+from idle_behaviour import MeetingCapture, start_reader
 
 if __package__:
     from .pt_speech import speak
@@ -80,15 +75,40 @@ def idle_extraction_request(message, thread_id):
 
 def main():
     """Build the interface and start Tk's event loop."""
-    orb_window, picker, selected_agent, ui_state, mic_shell, mic_button, agent_shell, agent_button, send_shell, send_button, current_theme, draw_choices, content, header, composer, size, width, height, chat, surface, response_box, capsule, controls, draft, close_button = orb()
+    capture = MeetingCapture()
+    capture.recover_meetings()
+
+    # Keep the outgoing agent selected until its reader, reply and playback finish.
+    quit_target = object()
+    pending_agent = None
+    switch_was_listening = False
+
+    def request_agent_change(target):
+        nonlocal pending_agent, switch_was_listening, speech_deadline
+        if target == selected_agent.get() or sending or speaking:
+            return
+        if pending_agent is not None:
+            if target is quit_target:
+                pending_agent = quit_target
+            return
+
+        switch_was_listening = listener is not None and listener.poll() is None
+        try:
+            stop_microphone(drain=True)
+        except OSError as error:
+            set_response(f"Could not stop microphone: {error}")
+            if not state.opened:
+                toggle_chat()
+            return
+        pending_agent = target
+        speech_deadline = None
+        for button in (agent_button, send_button, mic_button):
+            button.configure(state="disabled")
+
+    orb_window, picker, selected_agent, ui_state, mic_shell, mic_button, agent_shell, agent_button, send_shell, send_button, current_theme, draw_choices, content, header, composer, size, width, height, chat, surface, response_box, capsule, controls, draft, close_button = orb(request_agent_change)
 
     speaking = False
     voice_output_enabled = True
-    was_idle = False
-
-    if selected_agent == "idle":
-        was_idle = True
-    
     thread_id = str(uuid4())  # Generate a unique thread ID for the conversation
 
     def set_response(text):
@@ -191,8 +211,15 @@ def main():
         if state.opened:
             toggle_chat()
 
+    def quit_desktop():
+        if selected_agent.get() == "idle":
+            request_agent_change(quit_target)
+        else:
+            orb_window.destroy()
+
     menu = tk.Menu(orb_window, tearoff=False)
-    menu.add_command(label="Quit PT Orb", command=orb_window.destroy)
+    menu.add_command(label="Quit PT Orb", command=quit_desktop)
+    orb_window.protocol("WM_DELETE_WINDOW", quit_desktop)
 
     def show_menu(event):
         """Open the right-click quit menu and release its mouse grab afterward."""
@@ -252,8 +279,9 @@ def main():
     listener_errors = queue.Queue()
     # listener holds the running subprocess, or None when it is stopped.
     listener = None
+    mic_reader = None
     muted = False
-    # Incremented when muting; transcripts from older generations are discarded.
+    # Queued events from older microphone generations are discarded.
     mic_generation = 0
     # True while an HTTP request is outstanding.
     sending = False
@@ -286,24 +314,32 @@ def main():
 
         # Intentional stops clear listener first, so they don't report an error.
         if listener is process:
-            listener_errors.put(f"Microphone listener stopped (exit {exit_code}).")
+            listener_errors.put((generation, f"Microphone listener stopped (exit {exit_code})."))
 
-    def stop_microphone():
+    def stop_microphone(*, drain=False):
         nonlocal listener, mic_generation
         process = listener
         # Clear the shared reference before terminating so read_microphone()
         # can distinguish an intentional stop from an unexpected exit.
         listener = None
-        # Discard queued events from any listener stopped for sending or muting.
-        mic_generation += 1
+        # A switch keeps this generation valid until the reader reaches EOF.
+        if not drain:
+            mic_generation += 1
         # poll() returns None while the process is still running.
         if process is not None and process.poll() is None:
-            process.terminate()
-            process.wait()
+            try:
+                process.terminate()
+            except OSError:
+                listener = process
+                raise
+            if not drain:
+                process.wait()
 
     def start_microphone():
-        nonlocal listener
-        if muted or sending or speaking or (listener is not None and listener.poll() is None):
+        nonlocal listener, mic_reader
+        if muted or sending or speaking or pending_agent is not None:
+            return
+        if listener is not None and listener.poll() is None:
             return
         # The guard above prevents duplicate listeners and listening during
         # requests, playback, or an explicit mute.
@@ -319,23 +355,30 @@ def main():
             )
         except OSError as error:
             # Startup errors travel back through a queue for display on Tk.
-            listener_errors.put(f"Could not start microphone listener: {error}")
+            listener_errors.put((mic_generation, f"Could not start microphone listener: {error}"))
             return
         # The daemon reader waits for Whisper output without blocking interaction.
-        threading.Thread(target=read_microphone, args=(listener, mic_generation), daemon=True).start()
+        mic_reader = threading.Thread(target=read_microphone, args=(listener, mic_generation), daemon=True)
+        mic_reader.start()
 
     def toggle_microphone():
         nonlocal muted, speech_deadline
+        if pending_agent is not None:
+            return
+        idle = selected_agent.get() == "idle"
+        if idle and not muted:
+            drain_transcripts()
         muted = not muted
         mic_button.configure(text="Unmute mic" if muted else "Mute mic")
         if muted:
-            # Cancel pending speech so unmuting cannot send an old half-sentence.
-            if speech_parts:
+            if speech_parts and not idle:
                 set_response("Speech draft cancelled.")
-            speech_parts.clear()
+                speech_parts.clear()
             speech_deadline = None
             stop_microphone()
         else:
+            if idle and speech_parts:
+                speech_deadline = perf_counter() + SPEECH_SEND_DELAY
             start_microphone()
 
     mic_button.configure(command=toggle_microphone)
@@ -344,70 +387,47 @@ def main():
         """Send plain values to the backend and queue a reply or readable error."""
         # Runs in a worker thread. Communicate with the UI through the queue.
         try:
-            nonlocal was_idle
-            # Send one completed request to the local FastAPI server. This waits
-            # for a complete JSON answer with a 300-second request timeout.
-            if agent != "idle":
-                result = re
-                if was_idle:
-                    was_idle = False
-                    "finish the rest of the idle extraction request"
+            result = requests.post(
+                "http://127.0.0.1:8000/chat",
+                json={"message": message, "agent": agent, "desktop_context": context,
+                      "listening": was_listening, "thread_id": thread_id},
+                timeout=300,
+            )
 
-                result = requests.post(
-                    "http://127.0.0.1:8000/chat",
-                    json={"message": message, "agent": agent, "desktop_context": context,
-                          "listening": was_listening, "thread_id": thread_id},
-                    timeout=300,
-                )
+            result.raise_for_status()
+            # raise_for_status raises for HTTP errors such as 422 or 500.
 
-                result.raise_for_status()
-                # raise_for_status raises for HTTP errors such as 422 or 500.
+            # server.py returns a JSON object containing the completed reply.
+            payload = result.json()
+            answer = payload["reply"]
 
-                # server.py returns a JSON object containing the completed reply.
-                payload = result.json()
-                answer = payload["reply"]
+            if not isinstance(answer, str):
+                raise ValueError("The server returned an invalid reply.")
 
-                if not isinstance(answer, str):
-                    raise ValueError("The server returned an invalid reply.")
+            commands = payload.get("commands", [])
 
-                commands = payload.get("commands", [])
+            if not isinstance(commands, list):
+                raise ValueError("Invalid commands response.")
 
-                if not isinstance(commands, list):
-                    raise ValueError("Invalid commands response.")
+            for command in commands:
+                if (
+                    not isinstance(command, dict)
+                    or command.get("action") != "set_voice_output"
+                    or not isinstance(command.get("enabled"), bool)
+                ):
+                    raise ValueError("Invalid voice command.")
 
-                for command in commands:
-                    if (
-                        not isinstance(command, dict)
-                        or command.get("action") != "set_voice_output"
-                        or not isinstance(command.get("enabled"), bool)
-                    ):
-                        raise ValueError("Invalid voice command.")
-
-                replies.put((answer, True, commands, None))
-                    # True means a successful reply; errors are queued with False below
-                    # so the UI displays them without speaking them.
-            else:
-                was_idle = True
-                # 1. Define the folder (removed the leading '\' so it stays in your project folder)
-                folder = "transcript"
-                os.makedirs(folder, exist_ok=True)  # Creates the folder if it doesn't exist
-
-                # 2. Build the full file path
-                file_path = os.path.join(folder, date.today().strftime("%Y-%m-%d") + ".txt")
-
-                # 3. Open in "a" (append) mode to create or add to the end
-                with open(file_path, "a", encoding="utf-8") as file:
-                    file.write(datetime.now().strftime("%I:%M:%S %p") + " " + message +"\n")
+            replies.put((answer, True, commands, None))
 
         except (requests.RequestException, ValueError, KeyError) as error:
             # Route failures through the same display path as successful replies.
             replies.put((f"Could not get a reply: {error}", False, [], None))
 
     def send_message(_event=None):
-        """Validate the draft, capture the agent, and launch one HTTP request."""
+        """Send a typed message or submit the current speech draft."""
 
         # Ignore repeat sends and the placeholder while a request is pending.
-        if sending or speaking:
+        if sending or speaking or pending_agent is not None:
             return
 
         # Read Tk widgets here, before handing plain text to the worker.
@@ -415,38 +435,50 @@ def main():
         if not message:
             # The send arrow can submit a visible speech draft before its timer.
             if speech_parts:
-                dispatch(" ".join(speech_parts), speech_context)
+                dispatch(" ".join(speech_parts), speech_context, from_speech=True)
             return
 
-        draft.delete(0, "end")
-        # Typed input carries "unknown"; the desktop hint is collected only for
-        # microphone transcripts. Both input sources converge in dispatch().
-        dispatch(message, "unknown")
+        if dispatch(message, "unknown"):
+            draft.delete(0, "end")
 
-    def dispatch(message, context):
+    def dispatch(message, context, *, from_speech=False):
         nonlocal sending, speech_deadline
-        sending = True
-        speech_parts.clear()
-        speech_deadline = None
 
         agent = selected_agent.get()
 
-        # Capture the microphone state before stopping it; send that earlier
-        # state to the backend as the request's listening flag.
-        was_listening = listener is not None and listener.poll() is None
+        if agent == "idle":
+            try:
+                capture.append_idle_capture(message)
+            except OSError as error:
+                if from_speech:
+                    speech_deadline = None
 
-        if agent != "idle":
+                set_response(f"Could not save transcript: {error}")
+                return False
+
+            if from_speech:
+                speech_parts.clear()
+                speech_deadline = None
+
+            set_response(f"Captured: {message}")
+            return True
+
+        sending = True
+        speech_deadline = None
+
+        if pending_agent is not None:
+            # The switch already stopped the mic. Keep the draft until success.
+            was_listening = switch_was_listening
+        else:
+            speech_parts.clear()
+            was_listening = listener is not None and listener.poll() is None
             stop_microphone()
 
         send_button.configure(state="disabled")
         agent_button.configure(state="disabled")
 
         # Freeze selection until completion so the visible agent matches this reply.
-        if agent != "idle":
-            set_response("Thinking…")
-        else:
-            set_response("logged in " + date.today().strftime("%Y-%m-%d") + ".txt: " + message)
-            sending = False
+        set_response("Thinking…")
 
         # The network call runs separately so it cannot block Tk's event loop.
         # A daemon worker does not keep the orb process alive after closing it.
@@ -456,27 +488,93 @@ def main():
             daemon=True,
         ).start()
 
+        return True
+
+    def drain_transcripts():
+        """Collect recognized speech before testing deadlines or ending capture."""
+        nonlocal speech_context, speech_deadline
+        while True:
+            try:
+                kind, text, context, heard_at, generation = transcripts.get_nowait()
+            except queue.Empty:
+                break
+            if muted or generation != mic_generation:
+                continue
+            if kind == "segment":
+                if is_playback_echo(text, heard_at, recent_playback):
+                    continue
+                speech_parts.append(text)
+                speech_context = context
+                # A new segment means the current block is still arriving.
+                speech_deadline = None
+                set_response("You: " + " ".join(speech_parts) + "\n\nListening…")
+                if not state.opened:
+                    toggle_chat()
+            elif kind == "end" and speech_parts:
+                speech_deadline = perf_counter() + SPEECH_SEND_DELAY
+
+    def finish_idle_meeting():
+        if speech_parts and not dispatch(" ".join(speech_parts), speech_context, from_speech=True):
+            return False
+        try:
+            capture.finish_meeting()
+        except (OSError, ValueError) as error:
+            set_response(f"Could not finish meeting: {error}")
+            return False
+        return True
+
+    def finish_switch(success):
+        nonlocal pending_agent, speech_context
+        if success:
+            selected_agent.set(pending_agent)
+            speech_context = "unknown"
+        elif not state.opened:
+            toggle_chat()
+        pending_agent = None
+        mic_button.configure(state="normal")
+        start_microphone()
+
+    def outgoing_speech_finished():
+        """Poll without joining on Tk. A stopped reader cannot enqueue more lines."""
+        nonlocal mic_reader, mic_generation
+        if mic_reader is not None:
+            if mic_reader.is_alive():
+                return False
+            mic_reader = None
+            drain_transcripts()
+            mic_generation += 1
+
+        if selected_agent.get() == "idle":
+            if not finish_idle_meeting():
+                finish_switch(False)
+                return False
+        elif speech_parts:
+            dispatch(" ".join(speech_parts), speech_context, from_speech=True)
+            return False
+        return True
+
     def check_replies():
         """Poll the thread-safe queue every 50 ms without blocking Tk."""
         # This callback runs on the UI thread and never waits for a result.
 
-        nonlocal speech_context, speech_deadline
+        nonlocal speech_deadline
         nonlocal sending, speaking, voice_output_enabled
 
         # get_nowait raises queue.Empty immediately if no item is available.
         # Each section checks its own queue, then lets the UI continue.
         try:
-            error = listener_errors.get_nowait()
+            generation, error = listener_errors.get_nowait()
         except queue.Empty:
             pass
         else:
             # A failed listener must never auto-send an unfinished draft.
-            speech_parts.clear()
-            speech_deadline = None
-            set_response(error)
-
-            if not state.opened:
-                toggle_chat()
+            if generation == mic_generation and pending_agent is None:
+                if selected_agent.get() != "idle":
+                    speech_parts.clear()
+                speech_deadline = None
+                set_response(error)
+                if not state.opened:
+                    toggle_chat()
 
         try:
             answer, success, commands, idle_result = replies.get_nowait()
@@ -485,11 +583,13 @@ def main():
         else:
             set_response(answer)
             sending = False
+            if pending_agent is not None and success:
+                speech_parts.clear()
 
             for command in commands:
                 voice_output_enabled = command["enabled"]
 
-            if answer and not state.    opened:
+            if answer and not state.opened:
                 toggle_chat()
             if success and answer.strip() and voice_output_enabled:
                 speaking = True
@@ -501,6 +601,8 @@ def main():
                 )
 
                 orb_window.after_idle(lambda: orb_window.after(0, worker.start))
+            elif not success and pending_agent is not None:
+                finish_switch(False)
             else:
                 start_microphone()
 
@@ -517,37 +619,20 @@ def main():
             speaking = False
             start_microphone()
 
-        if not sending and not speaking:
+        if pending_agent is not None and not sending and not speaking and outgoing_speech_finished():
+            if pending_agent is quit_target:
+                orb_window.destroy()
+                return
+            finish_switch(True)
+
+        if not sending and not speaking and pending_agent is None:
             # Accept a queued transcript only while PT is idle.
             send_button.configure(state="normal")
             agent_button.configure(state="normal")
-            # Drain queued events before testing the deadline, so a continuation
-            # already recognized in this tick cannot be sent as a separate turn.
-            while True:
-                try:
-                    kind, text, context, heard_at, generation = transcripts.get_nowait()
-                except queue.Empty:
-                    break
-                if muted or generation != mic_generation:
-                    continue
-                if kind == "segment":
-                    if is_playback_echo(text, heard_at, recent_playback):
-                        continue
-                    speech_parts.append(text)
-                    speech_context = context
-                    # A new segment means the current block is still arriving.
-                    speech_deadline = None
-                    set_response("You: " + " ".join(speech_parts) + "\n\nListening…")
-                    if not state.opened:
-                        toggle_chat()
-                elif kind == "end" and speech_parts:
-                    speech_deadline = perf_counter() + SPEECH_SEND_DELAY
-                    if perf_counter() >= speech_deadline:
-                        set_response("You: " + " ".join(speech_parts)
-                                     + f"\n\nWaiting {SPEECH_SEND_DELAY:g}s for you to continue…")
+            drain_transcripts()
 
             if speech_parts and speech_deadline is not None and perf_counter() >= speech_deadline:
-                dispatch(" ".join(speech_parts), speech_context)
+                dispatch(" ".join(speech_parts), speech_context, from_speech=True)
 
         # Keep polling after both empty checks and completed requests.
         orb_window.after(50, check_replies)
@@ -690,7 +775,7 @@ def main():
 
     threading.Thread(
         target=start_reader,
-        args=(extraction_queue, extraction_stop),
+        args=(extraction_queue, extraction_stop, capture),
         daemon=True,
     ).start()
 
