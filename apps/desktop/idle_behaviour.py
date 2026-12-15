@@ -1,15 +1,12 @@
 import json
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from queue import SimpleQueue
+from uuid import uuid4
 
 
 TRANSCRIPT_DIR = Path(__file__).resolve().parents[2] / "transcript"
-PENDING_DIR = TRANSCRIPT_DIR / "pending"
-
-# Retains your current threshold.
-BATCH_TOKEN_LIMIT = 11000
-POLL_SECONDS = 1
+MEETING_TOKEN_LIMIT = 11_000
 
 
 def write_json_atomic(path, data):
@@ -24,10 +21,12 @@ def write_json_atomic(path, data):
 
 
 class MeetingCapture:
-    """Tk owns the active meeting. The reader drains closed meetings in order."""
+    """Tk writes transcripts. The counter and extractor consume separate queues."""
 
     def __init__(self):
         self.active_meeting = None
+        self.saved = SimpleQueue()
+        self.limit_events = SimpleQueue()
         self.finished = SimpleQueue()
 
     @staticmethod
@@ -46,7 +45,9 @@ class MeetingCapture:
                     # The exact end time is unknown after an interrupted recording.
                     session["status"] = "interrupted"
                     write_json_atomic(path, session)
-                if session["status"] in ("completed", "interrupted"):
+                # Leave pre-cutoff output alone instead of replaying older meetings.
+                old_details = TRANSCRIPT_DIR / f"{path.parent.name}_details.txt"
+                if session["status"] in ("completed", "interrupted") and not old_details.exists():
                     self.finished.put(path.parent)
             except (OSError, ValueError, KeyError) as error:
                 print(f"Could not recover {path}: {error}")
@@ -74,8 +75,11 @@ class MeetingCapture:
         if self.active_meeting is None:
             self._start_meeting(now)
 
-        with (self.active_meeting / "transcript.txt").open("a", encoding="utf-8") as file:
-            file.write(f"{now:%I:%M:%S %p} {message}\n")
+        record = f"{now:%I:%M:%S %p} {message}\n"
+        with (self.active_meeting / "transcript.txt").open("ab") as file:
+            file.write(record.encode("utf-8"))
+            end = file.tell()
+        self.saved.put((self.active_meeting, end))
 
     def finish_meeting(self):
         folder = self.active_meeting
@@ -90,129 +94,64 @@ class MeetingCapture:
         self.finished.put(folder)
 
 
-def persist_batch(source_id, end_position, text):
-    batch_id = f"{source_id}-{end_position:012d}"
-    pending_path = PENDING_DIR / f"{batch_id}.json"
-
-    write_json_atomic(
-        pending_path,
-        {
-            "batch_id": batch_id,
-            "transcript_date": source_id,
-            "text": text,
-        },
-    )
-
-    return pending_path
+def count_meeting_tokens(tokenizer, folder, end):
+    """Count exactly the complete writes visible at the time of the notification."""
+    with (folder / "transcript.txt").open("rb") as file:
+        text = file.read(end).decode("utf-8").replace("\r\n", "\n")
+    return len(tokenizer.encode(text, add_special_tokens=False))
 
 
-def scan_transcript(tokenizer, meeting=None, *, finished=False):
-    if meeting is None:
-        source_id = date.today().isoformat()
-        source_path = TRANSCRIPT_DIR / f"{source_id}.txt"
-    else:
-        source_id = meeting.name
-        source_path = meeting / "transcript.txt"
-
-    if not source_path.exists():
-        return []
-
-    checkpoint_path = Path(str(source_path) + ".checkpoint.json")
-
-    checkpoint = {
-        "position": 0,
-        "batch": "",
-    }
-
-    if checkpoint_path.exists():
-        checkpoint = json.loads(
-            checkpoint_path.read_text(encoding="utf-8")
-        )
-
-    batch = checkpoint["batch"]
-    pending_paths = []
-
-    with source_path.open("r", encoding="utf-8") as file:
-        file.seek(checkpoint["position"])
-
-        while True:
-            line = file.readline()
-
-            if not line:
-                break
-
-            batch += line
-
-            token_count = len(
-                tokenizer.encode(
-                    batch,
-                    add_special_tokens=False,
-                )
-            )
-
-            if token_count > BATCH_TOKEN_LIMIT:
-                # Save the batch before recording that it was read.
-                pending_path = persist_batch(
-                    source_id,
-                    file.tell(),
-                    batch,
-                )
-
-                pending_paths.append(pending_path)
-                batch = ""
-
-                print(f"Token count exceeded: {token_count}")
-
-        position = file.tell()
-
-    if finished and batch:
-        pending_paths.append(persist_batch(source_id, position, batch))
-        batch = ""
-
-    if position == checkpoint["position"] and batch == checkpoint["batch"]:
-        return []
-
-    write_json_atomic(
-        checkpoint_path,
-        {
-            "position": position,
-            "batch": batch,
-        },
-    )
-
-    return pending_paths
-
-
-def start_reader(extraction_queue, stop_event, capture):
-    from transformers import AutoTokenizer
-
-    TRANSCRIPT_DIR.mkdir(exist_ok=True)
-    PENDING_DIR.mkdir(exist_ok=True)
-
-    # Recover batches left pending by an earlier run.
-    for pending_path in sorted(PENDING_DIR.glob("*.json")):
-        extraction_queue.put(pending_path)
-
-    tokenizer = AutoTokenizer.from_pretrained(
-        "Qwen/Qwen3.5-4B"
-    )
-
-    while not stop_event.is_set():
+def start_reader(capture, tokenizer=None):
+    """Report a crossing once per meeting. Only Tk may end a recording."""
+    signalled = None
+    while (saved := capture.saved.get()) is not None:
+        folder, end = saved
+        if folder == signalled:
+            continue
         try:
-            # Keep supporting the original daily transcript alongside meeting folders.
-            for path in scan_transcript(tokenizer):
-                extraction_queue.put(path)
-            active = capture.active_meeting
-            if active is not None:
-                for path in scan_transcript(tokenizer, active):
-                    extraction_queue.put(path)
-            while not capture.finished.empty():
-                folder = capture.finished.get_nowait()
-                for path in scan_transcript(tokenizer, folder, finished=True):
-                    extraction_queue.put(path)
-
+            if tokenizer is None:
+                from transformers import AutoTokenizer
+                tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-4B")
+            count = count_meeting_tokens(tokenizer, folder, end)
         except Exception as error:
-            print(f"Transcript reader stopped: {error}")
-            return
+            capture.limit_events.put((folder, str(error)))
+            continue
+        if count > MEETING_TOKEN_LIMIT:
+            signalled = folder
+            capture.limit_events.put((folder, None))
 
-        stop_event.wait(POLL_SECONDS)
+
+def valid_idle_result(result):
+    """Apply the /chat response contract to both new and recovered details."""
+    return (
+        isinstance(result, dict)
+        and isinstance(result.get("session"), dict)
+        and isinstance(result.get("status"), str)
+        and isinstance(result.get("updates"), list)
+        and all(isinstance(update, dict) for update in result["updates"])
+        and isinstance(result.get("session_observations"), dict)
+    )
+
+
+def extract_meeting(folder, request):
+    """A closed folder is the unit of extraction, including on restart."""
+    destination = folder / "details.json"
+    if destination.exists():
+        try:
+            result = json.loads(destination.read_text(encoding="utf-8"))
+        except ValueError:
+            result = None
+        if valid_idle_result(result) and result.get("meeting_id") == folder.name:
+            return
+        # Keep damaged or mismatched output available for inspection.
+        destination.rename(folder / f"details.invalid-{uuid4().hex}.json")
+
+    transcript = (folder / "transcript.txt").read_text(encoding="utf-8")
+    if not transcript.strip():
+        return
+    if not transcript.endswith("\n"):
+        raise ValueError("Incomplete final transcript record.")
+    result = request(transcript, f"idle:{folder.name}")
+    if not valid_idle_result(result):
+        raise ValueError("Invalid Idle extraction result.")
+    write_json_atomic(destination, {**result, "meeting_id": folder.name})

@@ -1,11 +1,17 @@
 """Exercise the desktop event loop with controlled Whisper, chat and playback timing."""
 
 import importlib.util
+import json
 import sys
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+from queue import SimpleQueue
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from unittest.mock import MagicMock, Mock, patch
+
+from apps.desktop import idle_behaviour as idle
 
 
 class AgentSwitchTests(unittest.TestCase):
@@ -25,6 +31,7 @@ class AgentSwitchTests(unittest.TestCase):
         app.subprocess = MagicMock()
         app.subprocess.Popen.side_effect = lambda *a, **kw: Mock(poll=Mock(return_value=None))
         self.capture = app.MeetingCapture.return_value
+        self.capture.limit_events = SimpleQueue()
         app.start_reader.__name__ = "start_reader"
 
         # Hold each worker until the test explicitly runs it.
@@ -181,6 +188,116 @@ class AgentSwitchTests(unittest.TestCase):
             self.capture.append_idle_capture.assert_called_once_with("Last words")
             self.assertEqual(self.capture.finish_meeting.call_count, 2)
             self.assertEqual(self.agent.get(), "idle")
+
+        self.scenario = scenario
+        self.app.main()
+
+    def test_cutoff_drains_late_speech_and_general_can_send_during_extraction(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(idle, "TRANSCRIPT_DIR", root))
+        capture = self.app.MeetingCapture.return_value = idle.MeetingCapture()
+        self.app.extract_meeting = idle.extract_meeting
+        entered, release = Event(), Event()
+
+        def slow_request(message, thread_id):
+            entered.set()
+            if not release.wait(timeout=5):
+                raise TimeoutError("Test did not release the model")
+            return {"session": {}, "status": "updated", "updates": [], "session_observations": {}}
+
+        self.app.idle_extraction_request = Mock(side_effect=slow_request)
+
+        def scenario():
+            self.read(lambda: self.change("idle"))
+            self.draft.get.return_value = "x" * (11_001 - len("11:58:00 PM \n"))
+            self.draft.bind.call_args.args[1]()
+            folder = capture.active_meeting
+            tokenizer = Mock()
+            tokenizer.encode.side_effect = lambda text, **kw: text
+            capture.saved.put(None)
+            idle.start_reader(capture, tokenizer)
+            self.assertTrue(capture.finished.empty())
+            self.read(self.poll, "last", self.poll)
+            self.assertEqual(self.agent.get(), "general")
+            self.assertIsNone(capture.active_meeting)
+            transcript = (folder / "transcript.txt").read_text(encoding="utf-8")
+            self.assertEqual(len(transcript), 11_018)
+            self.assertTrue(transcript.endswith(" last\n"))
+            self.assertFalse(list(root.rglob("*.checkpoint.json")))
+
+            worker = Thread(target=self.workers["extraction_worker"].run, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(timeout=5))
+                self.draft.get.return_value = "New question"
+                self.draft.bind.call_args.args[1]()
+                self.assertEqual(self.workers["request_reply"].args[:2], ("New question", "general"))
+                self.assertFalse((folder / "details.json").exists())
+            finally:
+                release.set()
+                capture.finished.put(None)
+                worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            self.app.idle_extraction_request.assert_called_once_with(transcript, f"idle:{folder.name}")
+            details = json.loads((folder / "details.json").read_text(encoding="utf-8"))
+            self.assertEqual(details["meeting_id"], folder.name)
+
+        self.scenario = scenario
+        self.app.main()
+
+    def test_cutoff_ignores_old_meeting_and_does_not_override_manual_switch(self):
+        def scenario():
+            self.read(lambda: self.change("idle"))
+            self.capture.active_meeting = Path("meeting-2")
+            self.capture.limit_events.put((Path("meeting-1"), None))
+            self.poll()
+            self.workers["read_microphone"].args[0].terminate.assert_not_called()
+            self.capture.limit_events.put((Path("meeting-2"), None))
+            self.read(lambda: self.change("academic"), self.poll)
+            self.assertEqual(self.agent.get(), "academic")
+            self.capture.finish_meeting.assert_called_once()
+
+        self.scenario = scenario
+        self.app.main()
+
+    def test_cutoff_failed_close_stays_idle_until_manual_retry(self):
+        def scenario():
+            self.read(lambda: self.change("idle"))
+            self.capture.active_meeting = Path("meeting")
+            self.capture.limit_events.put((Path("meeting"), None))
+            self.capture.finish_meeting.side_effect = [OSError("locked"), None]
+            self.read(self.poll, "final words")
+            self.poll()
+            self.assertEqual(self.agent.get(), "idle")
+            self.capture.finish_meeting.assert_called_once()
+            self.read(lambda: self.change("general"))
+            self.capture.append_idle_capture.assert_called_once_with("final words")
+            self.assertEqual(self.agent.get(), "general")
+
+        self.scenario = scenario
+        self.app.main()
+
+    def test_cutoff_respects_mute_and_quit_priority(self):
+        def scenario():
+            self.read(lambda: self.change("idle"))
+            mute = next(c.kwargs["command"] for c in self.mic.configure.call_args_list if "command" in c.kwargs)
+            self.capture.active_meeting = Path("meeting-1")
+            mute()
+            starts = self.app.subprocess.Popen.call_count
+            self.capture.limit_events.put((Path("meeting-1"), None))
+            self.read(self.poll)
+            self.assertEqual(self.agent.get(), "general")
+            self.assertEqual(self.app.subprocess.Popen.call_count, starts)
+
+            mute()
+            self.read(lambda: self.change("idle"))
+            self.capture.active_meeting = Path("meeting-2")
+            self.capture.limit_events.put((Path("meeting-2"), None))
+            self.read(self.poll, self.quit, "before quit")
+            self.window.destroy.assert_called_once()
+            self.assertEqual(self.agent.get(), "idle")
+            self.capture.append_idle_capture.assert_called_once_with("before quit")
+            self.assertEqual(self.capture.finish_meeting.call_count, 2)
 
         self.scenario = scenario
         self.app.main()

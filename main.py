@@ -216,6 +216,9 @@ def ask_pt(
             "output_tokens=", data.get("eval_count"),
         )
 
+        if data.get("done") is False or data.get("done_reason") == "length":
+            raise ValueError("Idle extraction was truncated.")
+
         if reply.get("tool_calls"):
             raise ValueError("Idle extraction returned unexpected tool calls.")
 

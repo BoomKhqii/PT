@@ -138,7 +138,7 @@ def chat(request: ChatRequest):
 
         if request.agent == "idle":
             idle_job = worker.submit(
-                app.state.graph.invoke,
+                idle_graph.invoke,
                 state,
                 idle_extraction_config,
             )

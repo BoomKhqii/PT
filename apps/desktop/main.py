@@ -18,11 +18,9 @@ from pathlib import Path
 from piper import PiperVoice  # Loads the local text-to-speech voice model.
 # Package execution and direct script execution need different import paths.
 
-import json
-
 from uuid import uuid4
 
-from idle_behaviour import MeetingCapture, start_reader
+from idle_behaviour import MeetingCapture, extract_meeting, start_reader
 
 if __package__:
     from .pt_speech import speak
@@ -66,7 +64,7 @@ def idle_extraction_request(message, thread_id):
         )
 
     payload = result.json()
-    extracted = payload.get("idle")
+    extracted = payload.get("idle") if isinstance(payload, dict) else None
 
     if not isinstance(extracted, dict):
         raise ValueError("Server response is missing idle results.")
@@ -553,6 +551,22 @@ def main():
             return False
         return True
 
+    def handle_idle_limit():
+        """Consume reader notifications on Tk, using the normal A2 switch path."""
+        try:
+            folder, error = capture.limit_events.get_nowait()
+        except queue.Empty:
+            return
+        if (selected_agent.get() != "idle" or folder != capture.active_meeting
+                or pending_agent is not None):
+            return
+        if error is not None:
+            set_response(f"Idle token count unavailable. Switch manually to end the meeting. {error}")
+            if not state.opened:
+                toggle_chat()
+            return
+        request_agent_change("general")
+
     def check_replies():
         """Poll the thread-safe queue every 50 ms without blocking Tk."""
         # This callback runs on the UI thread and never waits for a result.
@@ -619,6 +633,7 @@ def main():
             speaking = False
             start_microphone()
 
+        handle_idle_limit()
         if pending_agent is not None and not sending and not speaking and outgoing_speech_finished():
             if pending_agent is quit_target:
                 orb_window.destroy()
@@ -717,56 +732,13 @@ def main():
         pending_theme = target
         orb_window.after(900, check_background)
 
-    extraction_queue = queue.Queue()
-    extraction_stop = threading.Event()
-
-
     def extraction_worker():
-        while True:
-            pending_path = extraction_queue.get()
-
+        # This worker never holds up the switch to General or the token counter.
+        while (folder := capture.finished.get()) is not None:
             try:
-                batch = json.loads(
-                    pending_path.read_text(encoding="utf-8")
-                )
-
-                extracted = idle_extraction_request(batch["text"], thread_id)
-
-                output_path = (
-                    pending_path.parent.parent
-                    / f"{batch['transcript_date']}_details.txt"
-                )
-
-                saved_result = {
-                    "batch_id": batch["batch_id"],
-                    **extracted,
-                }
-
-                with output_path.open("a", encoding="utf-8") as file:
-                    file.write(
-                        json.dumps(
-                            saved_result,
-                            indent=2,
-                            ensure_ascii=False,
-                        )
-                    )
-                    file.write("\n\n")
-
-                # Acknowledge only after the details write succeeds.
-                pending_path.unlink()
-
-                print(f"Extraction saved: {batch['batch_id']}")
-
+                extract_meeting(folder, idle_extraction_request)
             except Exception as error:
-                # The pending file remains available for retry.
-                print(
-                    f"Extraction failed; retained {pending_path}: "
-                    f"{error}"
-                )
-
-            finally:
-                extraction_queue.task_done()
-
+                print(f"Extraction failed; retained {folder}: {error}")
 
     threading.Thread(
         target=extraction_worker,
@@ -775,7 +747,7 @@ def main():
 
     threading.Thread(
         target=start_reader,
-        args=(extraction_queue, extraction_stop, capture),
+        args=(capture,),
         daemon=True,
     ).start()
 
@@ -787,7 +759,8 @@ def main():
     try:
         orb_window.mainloop()
     finally:
-        extraction_stop.set()
+        capture.saved.put(None)
+        capture.finished.put(None)
         stop_microphone()
 
 

@@ -34,13 +34,45 @@ its original folder.
 | `main.py` • `drain_transcripts()`, `toggle_microphone()` | Polling, muting and finishing collect queued recognition events through the same echo and microphone-generation filters. Mute preserves the Idle draft. Unmute starts a fresh pause timer. Listener errors keep the Idle draft available. |
 | `orb.py` • `choose_agent()` and `main.py` • `finish_idle_meeting()` | Mouse and keyboard selection, Quit and window close save remaining recognized speech before leaving Idle. A failed save blocks the transition. If only the metadata update failed, retrying closes the meeting without appending the saved draft again. Hiding the chat leaves the meeting open. |
 | `idle_behaviour.py` • `MeetingCapture` | Owns `append_idle_capture()`, folder numbering, timestamped UTF-8 writes and atomic session metadata replacement. Leaving Idle changes `recording` to `completed`. At startup, a leftover `recording` becomes `interrupted` with an unknown end time. This assumes one running desktop per transcript directory. |
-| `idle_behaviour.py` • `start_reader()`, `scan_transcript()` | Loads the tokenizer in the reader thread. Scans the active meeting and today's legacy daily file. A queue hands closed folders to the reader for a final pass, including any short tail. Startup rechecks closed and interrupted folders using each transcript's checkpoint. Unchanged checkpoints skip the disk rewrite. |
 
-The existing extractor still uses its 5,500-token threshold and pending JSON files.
-It uses the meeting ID as the output prefix for new recordings, producing
-`transcript/<meeting_id>_details.txt`. A completed session means capture ended.
-Extraction can still be pending, especially on Quit. The model-specific overflow
-budget and final whole-meeting synthesis belong to the extraction stage.
+### Stage 3 · Automatic Idle cutoff
+
+The test limit is `MEETING_TOKEN_LIMIT = 11_000` in `apps/desktop/idle_behaviour.py`.
+Exactly 11,000 tokens keeps Idle listening. The first saved transcript above that
+limit triggers a switch to General. The limit is a stopping point. A long final
+utterance can take the request above it. The backend still needs enough context
+for the full transcript, prompt and response.
+
+1. After a successful append, `append_idle_capture()` queues the folder and the
+   UTF-8 byte position of the completed write. `start_reader()` loads the Qwen
+   tokenizer on demand. `count_meeting_tokens()` counts the saved text through
+   that position, including timestamps. Speech waiting on the 2.5 s timer counts
+   only when saved. If counting fails, the UI reports that manual switching is
+   available and the counter tries again on the next save.
+2. The reader signals once per meeting. On the next 50 ms poll, `check_replies()`
+   calls `handle_idle_limit()`. Stale folders and pending manual switches or Quit
+   take precedence over the signal. A valid signal calls `request_agent_change("general")`.
+3. A2 collects late recognition, saves the draft and closes the meeting. A failed
+   save keeps Idle selected. Retry by selecting General again. Only a successful
+   close queues the folder for extraction. General can resume while the model runs.
+
+### Supporting changes beyond the cutoff
+
+- `extraction_worker()` consumes closed folders directly. `extract_meeting()`
+  submits the complete transcript once per attempt, without splitting. Manual
+  switches and Quit use the same close path. Quit can interrupt a pending request.
+- Each request uses `idle:<meeting_id>`. The server runs passive extraction on
+  `idle_graph` without adding those messages to General's checkpoint. Ollama can
+  still delay replies when both agents use the same local model.
+- The worker checks the four required result fields and publishes
+  `<meeting_id>/details.json` by atomic replacement. The local meeting ID wins.
+  The backend rejects responses reporting incomplete generation or a length cutoff.
+- Restart skips valid results and retries unfinished meetings. Invalid output is
+  preserved as `details.invalid-<id>.json` before retry. A damaged transcript or
+  incomplete final line stops extraction for that meeting and logs the error.
+- Old daily transcripts, checkpoints and pending batch files are left untouched.
+  Recovery skips folders with an existing `<meeting_id>_details.txt` sidecar to
+  avoid replaying older output. There is no migration of partial legacy results.
 
 ### Switching agents with pending speech (A2)
 
