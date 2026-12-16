@@ -1,6 +1,9 @@
 import json
 import logging
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from queue import SimpleQueue
 from uuid import uuid4
@@ -23,15 +26,32 @@ def attempts_used(session):
     return count
 
 
-def write_json_atomic(path, data):
+class SourceChanged(ExtractionError):
+    """An in-flight result no longer has a verifiable transcript."""
+
+
+def _check_source(folder, snapshot):
+    try:
+        raw = (folder / "transcript.txt").read_bytes()
+    except OSError as error:
+        raise SourceChanged(f"Cannot recheck transcript ({type(error).__name__})") from None
+    if raw != snapshot.raw:
+        raise SourceChanged("Transcript changed during extraction")
+
+
+def write_json_atomic(path, data, *, snapshot=None):
     temporary_path = path.with_suffix(path.suffix + ".tmp")
-
-    temporary_path.write_text(
-        json.dumps(data, ensure_ascii=False),
-        encoding="utf-8",
-    )
-
-    temporary_path.replace(path)
+    try:
+        temporary_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        if snapshot is not None:
+            # Check after staging the JSON, immediately before publishing it.
+            _check_source(path.parent, snapshot)
+        temporary_path.replace(path)
+    except (OSError, SourceChanged):
+        # A stale staged result should not survive an aborted retry.
+        with suppress(OSError):
+            temporary_path.unlink(missing_ok=True)
+        raise
 
 
 class MeetingCapture:
@@ -136,11 +156,57 @@ def start_reader(capture, tokenizer=None):
             capture.limit_events.put((folder, None))
 
 
+@dataclass(frozen=True, repr=False)
+class TranscriptSnapshot:
+    raw: bytes
+    text: str
+    lines: list[tuple[str | None, str]]
+    complete_bytes: int
+
+    @property
+    def omitted_bytes(self):
+        return len(self.raw) - self.complete_bytes
+
+    def prefix_digest(self):
+        return sha256(self.raw[:self.complete_bytes]).hexdigest()
+
+    def recovery_metadata(self):
+        if not self.omitted_bytes:
+            return None
+        return {
+            "complete_bytes": self.complete_bytes,
+            "omitted_bytes": self.omitted_bytes,
+            "prefix_sha256": self.prefix_digest(),
+        }
+
+    def covers_same_records(self, recovery):
+        if recovery is None:
+            # A previously complete recording has no fingerprint to prove coverage
+            # if a damaged ending is now present.
+            return not self.omitted_bytes
+        return (recovery["complete_bytes"] == self.complete_bytes
+                and recovery["prefix_sha256"] == self.prefix_digest())
+
+
+def inspect_transcript(raw):
+    """Only LF commits a record. A partial UTF-8 character may follow the last LF."""
+    end = raw.rfind(b"\n") + 1
+    try:
+        text = raw[:end].decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError as error:
+        raise ExtractionError(f"Invalid UTF-8 in complete records at byte {error.start}") from None
+    lines = source_lines(text)
+    if not any(words.strip() for _, words in lines):
+        raise ExtractionError("No usable complete transcript records")
+    return TranscriptSnapshot(raw, text, lines, end)
+
+
 def _existing_unversioned_result(result, folder):
     """Only files already saved by earlier desktops use the original type checks."""
     return (
         isinstance(result, dict)
         and "schema_version" not in result
+        and "recovery" not in result
         and result.get("meeting_id") == folder.name
         and isinstance(result.get("session"), dict)
         and isinstance(result.get("status"), str)
@@ -150,13 +216,27 @@ def _existing_unversioned_result(result, folder):
     )
 
 
+def _valid_recovery(info):
+    return (
+        isinstance(info, dict)
+        and set(info) == {"complete_bytes", "omitted_bytes", "prefix_sha256"}
+        and all(type(info[k]) is int and info[k] > 0 for k in ("complete_bytes", "omitted_bytes"))
+        and isinstance(info["prefix_sha256"], str)
+        and len(info["prefix_sha256"]) == 64
+        and all(c in "0123456789abcdef" for c in info["prefix_sha256"])
+    )
+
+
 def valid_idle_result(result, folder, recording, lines):
+    """Verify the saved answer independently of whether the source has grown."""
     if not isinstance(result, dict):
         return False
     payload = result.copy()
     version = payload.pop("schema_version", None)
     if (type(version) is not int or version != 2 or payload.pop("meeting_id", None) != folder.name
             or payload.pop("recording", None) != recording):
+        return False
+    if "recovery" in payload and not _valid_recovery(payload.pop("recovery")):
         return False
     try:
         verify_result(payload, lines)
@@ -179,23 +259,36 @@ def _prepare_meeting(folder, session):
             return
 
     recording = Recording.model_validate({k: session[k] for k in Recording.model_fields}).model_dump()
-    transcript = (folder / "transcript.txt").read_text(encoding="utf-8")
-    if not transcript.strip():
-        raise ExtractionError("Empty transcript")
-    if not transcript.endswith("\n"):
-        raise ExtractionError("Incomplete final transcript record")
-    lines = source_lines(transcript)
+    snapshot = inspect_transcript((folder / "transcript.txt").read_bytes())
     if has_output:
-        if valid_idle_result(existing, folder, recording, lines):
+        if not valid_idle_result(existing, folder, recording, snapshot.lines):
+            destination.rename(folder / f"details.invalid-{uuid4().hex}.json")
+        elif snapshot.covers_same_records(existing.get("recovery")):
+            # If only the unfinished tail changed, the verified answer still applies.
+            recovery = snapshot.recovery_metadata()
+            if existing.get("recovery") != recovery:
+                if recovery is None:
+                    existing.pop("recovery")
+                else:
+                    existing["recovery"] = recovery
+                write_json_atomic(destination, existing, snapshot=snapshot)
+                _log_coverage(folder, snapshot)
             return
-        destination.rename(folder / f"details.invalid-{uuid4().hex}.json")
+        # Keep a verified earlier answer in place until atomic replacement succeeds.
 
-    return transcript, recording, lines
+    if snapshot.omitted_bytes:
+        _log_coverage(folder, snapshot)
+    return snapshot, recording
 
 
-def _log_error(folder, diagnostic):
+def _log_coverage(folder, snapshot):
+    _log_event(folder, f"Transcript recovery covers {snapshot.complete_bytes} bytes, "
+                       f"omitted {snapshot.omitted_bytes} trailing bytes", level=logging.WARNING)
+
+
+def _log_event(folder, diagnostic, *, level=logging.ERROR):
     message = f"{datetime.now().astimezone().isoformat(timespec='seconds')} {folder.name} {diagnostic}"
-    logger.error(message)
+    logger.log(level, message)
     try:
         with (folder / "extraction.log").open("a", encoding="utf-8") as log:
             log.write(message + "\n")
@@ -204,8 +297,8 @@ def _log_error(folder, diagnostic):
 
 
 def _log_storage_error(folder, error):
-    _log_error(folder, f"Cannot read or persist session ({type(error).__name__}), "
-                       "no request sent for this attempt. Check storage before restarting.")
+    _log_event(folder, f"Cannot read or persist session ({type(error).__name__}), "
+                      "no request sent for this attempt. Check storage before restarting.")
 
 
 def extract_meeting(folder, request):
@@ -217,37 +310,48 @@ def extract_meeting(folder, request):
     except (OSError, ValueError) as error:
         _log_storage_error(folder, error)
         return
+    if used >= MAX_ATTEMPTS:
+        return
+
+    # A blocked source can be inspected again on restart, without using a model attempt.
+    try:
+        prepared = _prepare_meeting(folder, session)
+    except (OSError, ValueError, KeyError) as error:
+        reason = str(error) if isinstance(error, ExtractionError) else type(error).__name__
+        _log_event(folder, f"Meeting preparation blocked ({reason}), no attempt reserved")
+        return
+    if prepared is None:
+        return
+    snapshot, recording = prepared
     destination = folder / "details.json"
     result = None
     for attempt in range(used + 1, MAX_ATTEMPTS + 1):
-        preparation_error = None
-        try:
-            if result is None:
-                prepared = _prepare_meeting(folder, session)
-                if prepared is None:
-                    return
-                transcript, recording, lines = prepared
-        except (OSError, ValueError, KeyError) as error:
-            preparation_error = error
-
         session["extraction_attempts"] = attempt
         try:
+            if attempt > used + 1:
+                _check_source(folder, snapshot)
             write_json_atomic(path, session)
+        except SourceChanged as error:
+            _log_event(folder, f"{error}, stopped before retry")
+            return
         except OSError as error:
             _log_storage_error(folder, error)
             return
 
         try:
-            if preparation_error:
-                raise preparation_error
             if result is None:
-                payload = request(transcript, f"idle:{folder.name}", folder.name, recording, attempt)
-                verify_result(payload, lines)
+                payload = request(snapshot.text, f"idle:{folder.name}", folder.name, recording, attempt)
+                verify_result(payload, snapshot.lines)
                 result = {**payload, "meeting_id": folder.name, "recording": recording, "schema_version": 2}
+                if snapshot.omitted_bytes:
+                    result["recovery"] = snapshot.recovery_metadata()
             # A failed replacement can retry the same verified answer without another model call.
-            write_json_atomic(destination, result)
+            write_json_atomic(destination, result, snapshot=snapshot)
+            return
+        except SourceChanged as error:
+            _log_event(folder, f"attempt {attempt}/{MAX_ATTEMPTS} stopped ({error}), result withheld")
             return
         except Exception as error:
             reason = str(error) if isinstance(error, ExtractionError) else type(error).__name__
             action = "retrying immediately" if attempt < MAX_ATTEMPTS else "stopped"
-            _log_error(folder, f"attempt {attempt}/{MAX_ATTEMPTS} failed ({reason}), {action}")
+            _log_event(folder, f"attempt {attempt}/{MAX_ATTEMPTS} failed ({reason}), {action}")

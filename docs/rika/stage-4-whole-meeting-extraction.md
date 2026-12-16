@@ -43,7 +43,7 @@ flowchart TD
     K -->|Save failure| W["Log and retry verified file write within remaining attempts"]
 ```
 
-**One initial attempt and two immediate retries.** The count in `session.json` survives restart. A crash after reservation uses that attempt even if a response never arrived. An unreadable transcript also consumes an attempt. If PT cannot read or save the counter, it stops before requesting inference and reports a storage error. Restart can resume once storage works. PT never automatically resets a stored count of three.
+**One initial attempt and two immediate retries.** The count in `session.json` survives restart. [Stage 6](stage-6-interrupted-meeting-recovery.md) checks transcript integrity before reserving an attempt. A blocked file consumes no attempts. A crash after reservation uses that attempt even if a response never arrived. If PT cannot read or save the counter, it stops before requesting inference and reports a storage error. Restart can resume once storage works. PT never automatically resets a stored count of three.
 
 Retries use the same numbered text. The second and third requests include short, different review instructions for evidence, grouping and follow-ups. They never include a rejected answer. A failed atomic replacement reuses the verified result in memory within the same retry budget. A restart loses that in-memory copy. A valid existing file requires no inference or additional reservation.
 
@@ -209,7 +209,7 @@ A future display can label these **Questions to clarify** beside the announcemen
 
 ### 4.5 · Validate before publishing
 
-Use one shared contract for [server validation](../../server.py#L42) and [desktop checks](../../apps/desktop/idle_behaviour.py#L153). Keep parsing the model response separate from validating the enriched saved result.
+Use one shared contract for [server validation](../../server.py#L42) and [desktop checks](../../apps/desktop/idle_behaviour.py#L230). Keep parsing the model response separate from validating the enriched saved result.
 
 1. **Structure.** Require the fields and enums in the prompt. Check integer importance and relevance in 1–5, finite confidence in 0–1, nonempty titles and content, and source references. Reject strings masquerading as numbers. Reject a disputed record without evidence for its competing accounts.
 2. **Evidence.** Resolve each positive line number against the original transcript. Require a nonempty, exact substring on that line. Populate timestamps locally. Reject fabricated text or missing lines. An exact quotation proves the words occurred. The accuracy test must still establish whether those words support the claim.

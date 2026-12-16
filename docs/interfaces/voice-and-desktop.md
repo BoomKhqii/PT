@@ -68,6 +68,10 @@ for the full transcript, prompt and response.
   and numbered lines. The server checks evidence and derives observation indexes.
   The desktop verifies the result again and atomically publishes one version 2
   `<meeting_id>/details.json`. The local meeting ID and recording times win.
+- [Stage 6](../rika/stage-6-interrupted-meeting-recovery.md) inspects the original
+  bytes before reserving an attempt. A damaged ending is left on disk. PT extracts
+  the complete records in one request and stores their byte coverage in the result.
+  A blocked transcript consumes no attempts and can be inspected on the next launch.
 - The desktop reserves each attempt in `session.json` before inference. Two
   immediate retries are available after the initial failure. The limit survives
   Quit and restart. Check the console or the meeting's `extraction.log` for
